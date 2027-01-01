@@ -101,7 +101,7 @@ func OpenTracker() ([]ToolMeta, Tracker, error) {
 	}
 	meta, err := decodeTracker(state.data)
 	if err != nil {
-		return nil, Tracker{}, err
+		return nil, state, err
 	}
 	// In-memory migration of retired statuses; the file keeps the old value
 	// until the next SaveMeta. Unknown statuses pass through untouched —

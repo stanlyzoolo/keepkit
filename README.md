@@ -469,15 +469,31 @@ installation directory and the package version again. If either changed,
 restore the original environment and refresh the tool before retrying.
 An explicit `update_cmd` takes precedence and controls its own destination.
 
-The file is fully managed from the TUI; editing it by hand is not required but safe — writes are
-atomic. `tags` stays a list in the file format, but a tool has **one** tag: a longer
-legacy list is read as its first entry, and the file as it was before that migration
-is kept as `meta.yaml.bak`.
+### Saving and recovering the tracker
+
+KeepKit checks the file against the copy it opened before saving. If another
+session or a text editor changed it, the Helpbar says `not saved`. Copy any
+draft you want to keep, reopen KeepKit and apply the edit to the current
+list. If the file is busy or a write fails, the editor stays open for a retry.
+
+Before replacing a nonblank tracker, KeepKit saves the previous contents,
+including comments, as `meta.yaml.previous`. This is one rolling backup.
+If KeepKit cannot parse the tracker and finds a valid backup, an interactive
+launch offers to restore it. Press `y` and Enter to keep the damaged file
+under a unique name and restore the backup. Enter alone leaves both files
+untouched. A missing file still starts discovery.
+
+The older `meta.yaml.bak` serves a separate purpose. Each tool has one tag.
+When loading a legacy list with several tags, KeepKit uses the first one
+and keeps a copy of the original file before migration.
 
 | What | Where |
 |------|-------|
 | Unfinished queue (tool names only) | `~/.config/keepkit/queue.json` |
 | Selected theme | `~/.config/keepkit/theme` |
+| Previous tracker | `~/.config/keepkit/meta.yaml.previous` |
+| Original after confirmed recovery | `~/.config/keepkit/meta.yaml.damaged-*` |
+| Tracker write lock | `~/.config/keepkit/meta.yaml.lock` |
 | Tracker metadata | `~/.config/keepkit/meta.yaml` |
 | Version, README and self-check cache (24h TTL each) | `~/.config/keepkit/cache.json` |
 | GitHub token (`0600`) | `~/.config/keepkit/token` |

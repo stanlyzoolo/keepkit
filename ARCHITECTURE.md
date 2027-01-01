@@ -92,7 +92,7 @@ The `model` package is split across files within a single package:
 
 ## Data flow
 
-1. `loader.LoadMeta()` reads `~/.config/keepkit/meta.yaml` — the single source of
+1. `loader.OpenTracker()` reads `~/.config/keepkit/meta.yaml` — the single source of
    tracked tools.
 2. When `meta.yaml` is absent, `WithFirstRun` starts in `modeDiscover`.
    `Init` runs local discovery first and defers regular startup until import
@@ -101,7 +101,7 @@ The `model` package is split across files within a single package:
    `d` opens discovery again, with tracked commands excluded. A scan is
    cancellable. Results carry their owning setup session so a late reply
    cannot change a newly opened review.
-4. Import stages the entire selection, calls `SaveMeta` once and replaces
+4. Import stages the entire selection, calls `Tracker.Save` once and replaces
    the model only on success. Each discovered tool keeps a `discovery.Ref`.
    Re-reading the manager record pins version checks and automatic update
    planning to the selected package. A custom `update_cmd` keeps precedence.
@@ -600,8 +600,15 @@ The base dir comes from `configdir.Base()`: `~/.config/keepkit` on macOS and Lin
 | Session error log | `~/.config/keepkit/logs/keepkit-<timestamp>.log` |
 | Pre-migration tracker copy (written once, when a load dropped tags) | `~/.config/keepkit/meta.yaml.bak` |
 
-`SaveMeta` writes atomically (temp file + `os.Rename` in the same directory) — a
-crash mid-write can never truncate `meta.yaml`.
+`Tracker.Save` takes a nonblocking OS lock on `meta.yaml.lock` and compares
+the current file to the exact bytes seen by this session, including comments.
+The separate lock file survives atomic replacement. Closing the handle releases
+the lock. External editors do not participate in locking. A private synced
+temporary file publishes the previous valid contents to `meta.yaml.previous`
+before another rename replaces `meta.yaml`. The TUI commits staged edits only
+after success. Interactive recovery validates the backup, requests confirmation,
+checks both files again under the lock and stores the damaged original in
+`meta.yaml.damaged-*` before publishing the replacement.
 
 ## Error journal (`logx`)
 

@@ -96,3 +96,52 @@ func TestTrackerLockAndBackupFailure(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestTrackerRecoveryRechecksBothFiles(t *testing.T) {
+	for _, suffix := range []string{"", ".previous"} {
+		useTempConfigDir(t)
+		if err := SaveMeta([]ToolMeta{{Name: "a"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveMeta([]ToolMeta{{Name: "b"}}); err != nil {
+			t.Fatal(err)
+		}
+		path := MetaPath()
+		if err := os.WriteFile(path, []byte("["), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, state, err := OpenTracker()
+		if !errors.Is(err, ErrTrackerInvalid) {
+			t.Fatal(err)
+		}
+		_, err = state.RestorePrevious(func(count int) bool {
+			if err := os.WriteFile(path+suffix, []byte("- name: changed"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			return true
+		})
+		if !errors.Is(err, ErrTrackerChanged) {
+			t.Fatalf("changed %q restored: %v", suffix, err)
+		}
+	}
+}
+
+func TestTrackerRejectsBrokenBackup(t *testing.T) {
+	useTempConfigDir(t)
+	if err := SaveMeta([]ToolMeta{{Name: "rg"}}); err != nil {
+		t.Fatal(err)
+	}
+	path := MetaPath()
+	if err := os.WriteFile(path, []byte("["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, state, _ := OpenTracker()
+	for _, bad := range []string{"", "null", "[", "- note: missing name", "- name: rg\n---\n- name: bat"} {
+		if err := os.WriteFile(path+".previous", []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := state.RestorePrevious(func(int) bool { t.Fatal("offered a broken backup"); return true }); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+}

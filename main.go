@@ -124,7 +124,7 @@ func runTUI() {
 	ver := buildVersion()
 	logx.SetHeader(fmt.Sprintf("keepkit %s %s/%s", ver, runtime.GOOS, runtime.GOARCH))
 
-	meta, tracker, err := loader.OpenTracker()
+	meta, tracker, err := openTrackerForTUI()
 	if err != nil {
 		logx.Errorf("loader.LoadMeta: %v", err)
 		fmt.Fprintf(os.Stderr, "error loading tools: %v\n", err)

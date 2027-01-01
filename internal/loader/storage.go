@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -48,6 +49,11 @@ func decodeTracker(data []byte) ([]ToolMeta, error) {
 	}
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: expected a single YAML document", ErrTrackerInvalid)
+	}
+	for i, entry := range meta {
+		if strings.TrimSpace(entry.Name) == "" {
+			return nil, fmt.Errorf("%w: entry %d has no name", ErrTrackerInvalid, i+1)
+		}
 	}
 	return meta, nil
 }
@@ -106,6 +112,9 @@ func (t *Tracker) Save(meta []ToolMeta) (err error) {
 	if err != nil {
 		return err
 	}
+	if _, err := decodeTracker(data); err != nil {
+		return err
+	}
 	if !bytes.Equal(current.data, data) {
 		if current.exists && len(bytes.TrimSpace(current.data)) != 0 {
 			if err := replaceTrackerFile(path+".previous", current.data); err != nil {
@@ -122,7 +131,7 @@ func (t *Tracker) Save(meta []ToolMeta) (err error) {
 
 // Write and sync the private file completely before publishing its name.
 func trackerTemp(path string, data []byte) (string, error) {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+"-*")
 	if err != nil {
 		return "", err
 	}
@@ -159,4 +168,47 @@ func saveMigrationCopy(path string, data []byte) error {
 		return nil
 	}
 	return err
+}
+
+// RestorePrevious is only for a malformed primary. Do not hold the lock
+// during the prompt. After confirmation both files must still match.
+func (t Tracker) RestorePrevious(confirm func(int) bool) (string, error) {
+	if !t.exists || t.path != MetaPath() {
+		return "", ErrTrackerChanged
+	}
+	if _, err := decodeTracker(t.data); err == nil {
+		return "", errors.New("refusing to replace a valid tracker")
+	}
+	previous := t.path + ".previous"
+	data, err := os.ReadFile(previous)
+	if err != nil {
+		return "", err
+	}
+	meta, err := decodeTracker(data)
+	if err != nil || meta == nil {
+		return "", errors.New("invalid meta.yaml.previous")
+	}
+	if !confirm(len(meta)) {
+		return "", nil
+	}
+
+	lock, err := lockTracker(t.path)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close() //nolint:errcheck
+	for path, want := range map[string][]byte{t.path: t.data, previous: data} {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		if !bytes.Equal(got, want) {
+			return "", ErrTrackerChanged
+		}
+	}
+	damaged, err := trackerTemp(t.path+".damaged", t.data)
+	if err != nil {
+		return "", err
+	}
+	return damaged, replaceTrackerFile(t.path, data)
 }
