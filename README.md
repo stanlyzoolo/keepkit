@@ -244,7 +244,10 @@ each successful command and reports an unchanged or partial upgrade as a failure
 
 ### Updating one tool
 
-Panel 3 reports the command result first, then the version found on disk.
+After the command exits successfully, the Helpbar shows `verifying` until
+the version check finishes or the message clears. Press any key to dismiss
+a hint. Update and refresh diagnostics stay visible for up to four seconds.
+Panel 3 keeps the command result and the version found on disk.
 A warning means the version stayed the same or KeepKit could not verify the
 change. A downgrade or missing installation is marked with `✕`.
 

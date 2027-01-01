@@ -144,7 +144,7 @@ func (m Model) renderStatusBar() string {
 		return style.Render(m.hint("esc", "close"))
 	}
 	if m.statusMsg != "" {
-		return style.Render(s.AccentBold.Render(m.statusMsg))
+		return style.Render(s.AccentBold.Render(truncateToWidth(flattenLine(m.statusMsg), max(1, m.width-2))))
 	}
 	// The self-update banner replaces the hint cells in all three normal focus
 	// states — one check here rather than one per focus branch, since those are

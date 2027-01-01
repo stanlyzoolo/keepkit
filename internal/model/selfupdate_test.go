@@ -1362,12 +1362,14 @@ func TestKeepkitUpdateSelfHandlingGatedOnBuild(t *testing.T) {
 			// The batch is deliberately not executed: fetchInstalledCmd for this name
 			// would run the developer's own keepkit binary.
 			m = mustModel(m.Update(updateDoneMsg{tool: selfToolName}))
-			if m.statusMsg != "updated keepkit" {
-				t.Errorf("statusMsg = %q, want %q on both paths", m.statusMsg, "updated keepkit")
-			}
 			wantState := selfNone
+			wantStatus := "verifying keepkit…"
 			if tt.wantSelf {
 				wantState = selfUpdated
+				wantStatus = "updated keepkit"
+			}
+			if m.statusMsg != wantStatus {
+				t.Errorf("statusMsg = %q, want %q", m.statusMsg, wantStatus)
 			}
 			if m.selfState != wantState {
 				t.Fatalf("selfState = %v, want %v", m.selfState, wantState)

@@ -118,3 +118,59 @@ func TestQueueReportsDowngrade(t *testing.T) {
 		t.Fatal(m.View())
 	}
 }
+
+func TestVerificationStatusMatchesLog(t *testing.T) {
+	for _, tt := range []struct{ version, want string }{
+		{"2.0.0", "v1.0.0 → v2.0.0"},
+		{"1.0.0", "still v1.0.0"},
+		{"0.9.0", "downgraded"},
+		{"nightly", "cannot verify"},
+		{"", "version unknown"},
+	} {
+		t.Run(tt.want, func(t *testing.T) {
+			m := updateDoneModel(t)
+			stepBatch(&m, updateDoneMsg{tool: "rg"})
+			if !strings.Contains(m.statusMsg, "verifying") {
+				t.Fatalf("before verification: %q", m.statusMsg)
+			}
+			seq := m.statusSeq
+			stepBatch(&m, installedMsg{toolName: "rg", installed: tt.version, present: true})
+			stepBatch(&m, statusExpiredMsg{seq: seq})
+			if !strings.Contains(m.statusMsg, tt.want) || !strings.Contains(stripANSI(m.updateOutcomeBlock()), tt.want) {
+				t.Fatalf("status %q, log %q", m.statusMsg, m.updateOutcomeBlock())
+			}
+		})
+	}
+}
+
+func TestLateVerificationDoesNotReclaimHelpbar(t *testing.T) {
+	for _, action := range []string{"keypress", "expiry", "new message"} {
+		t.Run(action, func(t *testing.T) {
+			m := updateDoneModel(t)
+			stepBatch(&m, updateDoneMsg{tool: "rg"})
+			switch action {
+			case "keypress":
+				stepBatch(&m, keyRunes("2"))
+			case "expiry":
+				stepBatch(&m, statusExpiredMsg{seq: m.statusSeq})
+			case "new message":
+				m.setStatus("another action")
+			}
+			prior := m.statusMsg
+			stepBatch(&m, installedMsg{toolName: "rg", installed: "2.0.0", present: true})
+			if m.statusMsg != prior || !m.updateOutcome.verified {
+				t.Fatalf("status %q → %q, outcome %+v", prior, m.statusMsg, m.updateOutcome)
+			}
+		})
+	}
+}
+
+func TestCompactUpdateDiagnostic(t *testing.T) {
+	m := newUpdateTestModel()
+	stepBatch(&m, tea.WindowSizeMsg{Width: 64, Height: 24})
+	stepBatch(&m, updateDetectedMsg{tool: "rg", err: errors.New("install path changed · check go env GOBIN GOPATH")})
+	bar := stripANSI(m.renderStatusBar())
+	if !strings.Contains(bar, "go env GOBIN GOPATH") || strings.Count(bar, "\n") != helpbarHeight-1 {
+		t.Fatalf("unexpected helpbar %q", bar)
+	}
+}

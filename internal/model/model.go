@@ -262,6 +262,7 @@ type updateOutcome struct {
 	was, now      string // installed version before / after
 	nowPresent    bool
 	imported      bool
+	verifySeq     int // Helpbar message awaiting this probe, zero for batch and self updates.
 }
 
 type Model struct {
@@ -797,7 +798,7 @@ func (m *Model) startToolUpdate() tea.Cmd {
 		return nil
 	}
 	if !m.hasUpdate(t.Name) {
-		return m.setStatus(m.updateHint(t))
+		return m.setDiagnostic(m.updateHint(t))
 	}
 	return detectUpdateCmd(t, false)
 }
@@ -1042,8 +1043,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.epoch != m.installEpoch[msg.toolName] || (m.batch.active() && msg.toolName == m.updateLogFor) {
 			return m, nil
 		}
+		// The result can replace only its own pending message. A keypress,
+		// expiry or newer status leaves verification in the log alone.
+		o := m.updateOutcome
 		m.mergeInstalled(msg)
-		return m, nil
+		if o.tool == msg.toolName && !o.verified && o.verifySeq != 0 && o.verifySeq == m.statusSeq && m.statusMsg != "" {
+			text, kind := updateVerifyLine(m.updateOutcome)
+			if kind == outcomeOk {
+				cmd = m.setStatus(text)
+			} else {
+				cmd = m.setDiagnostic(text)
+			}
+		}
+		return m, cmd
 
 	case batchPlanMsg:
 		cmd = m.acceptBatchPlan(msg)
@@ -1153,7 +1165,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// just watched update. Every path that actually failed to fetch now
 			// carries a named error (see version.pickFetchErr).
 			if msg.err != nil {
-				return m, m.setStatus(refreshFailedStatus(msg.err))
+				return m, m.setDiagnostic(refreshFailedStatus(msg.err))
 			}
 		}
 		return m, nil
@@ -1379,14 +1391,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// isSelfUpdate). msg.self keeps the one meaning only it has — "no
 				// selection to match" — in acceptsUpdateDetect.
 				if m.isSelfUpdate(msg.tool) {
-					return m, m.setStatus("no known updater for " + selfToolName + " — update manually")
+					return m, m.setDiagnostic("no known updater for " + selfToolName + " — update manually")
 				}
-				return m, m.setStatus("no known updater for " + msg.tool + " — set update_cmd or [o] releases")
+				return m, m.setDiagnostic("no known updater for " + msg.tool + " — set update_cmd or [o] releases")
 			}
-			return m, m.setStatus("update detect failed: " + msg.err.Error())
+			hint := "update detect failed: " + msg.err.Error()
+			if lipgloss.Width(hint) > m.width-2 {
+				hint = msg.err.Error()
+			}
+			return m, m.setDiagnostic(hint)
 		}
 		if !msg.self && !msg.plan.MatchesInstalled(m.versions[msg.tool].Installed) {
-			return m, m.setStatus("version changed · [r] refresh before updating")
+			return m, m.setDiagnostic("version changed · [r] refresh before updating")
 		}
 		m.updatePlan = msg.plan
 		m.updateTarget = msg.tool
@@ -1461,7 +1477,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// check, a check that said "not newer", or enter in [2] on a tracked
 				// row), and it replaced a pending [U] restart from an earlier
 				// successful update with that same empty banner.
-				return m, m.setStatus("update failed — see [3]")
+				return m, m.setDiagnostic("update failed — see [3]")
 			}
 			m.selfState = selfUpdated
 			statusCmd := m.setStatus("updated " + selfToolName)
@@ -1481,14 +1497,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
-			statusCmd := m.setStatus("update failed — see [3]")
+			statusCmd := m.setDiagnostic("update failed — see [3]")
 			m.briefViewport.SetContent(m.renderCard())
 			return m, statusCmd
 		}
-		// Success: re-detect the installed version. The installedMsg merge flips
-		// hasUpdate off, moves the tool out of the update group and remaps the
-		// cursor by name, so no extra bookkeeping is needed here.
-		statusCmd := m.setStatus("updated " + msg.tool)
+		// A zero exit still needs a local probe. The manager may have done
+		// nothing or installed a version older than the one we started with.
+		statusCmd := m.setDiagnostic("verifying " + msg.tool + "…")
+		m.updateOutcome.verifySeq = m.statusSeq
 		m.briefViewport.SetContent(m.renderCard())
 		return m, tea.Batch(statusCmd, m.fetchInstalledCmd(t))
 
@@ -2157,21 +2173,21 @@ func (m Model) searchMatches() []searchMatch {
 	return grouped
 }
 
-// setStatus shows a transient status message and returns the tick that retires
-// it after statusMsgTTL. Every transient assignment site routes through here (in
-// flight statuses like "launching …" stay direct assignments — they must not
-// vanish mid-flight). The returned Cmd must be batched into whatever the caller
-// already returns. The closure captures the sequence number by value and reads
-// no model state: reading m.statusSeq at fire time would both defeat the
-// generation guard and race Update's mutations under -race (the Cmd runs in a
-// goroutine).
 func (m *Model) setStatus(s string) tea.Cmd {
-	m.statusSeq++
-	m.statusMsg = s
+	return m.setStatusFor(s, statusMsgTTL)
+}
+
+// Leave time to read corrective steps. Any key still dismisses the hint.
+func (m *Model) setDiagnostic(s string) tea.Cmd {
+	return m.setStatusFor(s, 4*statusMsgTTL)
+}
+
+// Capture the sequence on the update thread. The timer never reads
+// mutable model state and cannot dismiss a newer message.
+func (m *Model) setStatusFor(s string, duration time.Duration) tea.Cmd {
+	m.setStickyStatus(s)
 	seq := m.statusSeq
-	return tea.Tick(statusMsgTTL, func(time.Time) tea.Msg {
-		return statusExpiredMsg{seq: seq}
-	})
+	return tea.Tick(duration, func(time.Time) tea.Msg { return statusExpiredMsg{seq: seq} })
 }
 
 // setStickyStatus shows an in-flight status with no expiry timer — it reports
