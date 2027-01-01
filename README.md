@@ -297,6 +297,13 @@ only bites when the root is somewhere the environment does not name — a store 
 by a config file, or a session started without your shell profile. Export the
 variable, or set `update_cmd` on the tool, and the right manager is picked.
 
+Before showing a command, KeepKit checks that the updater is available.
+For imported tools it also checks the active installation directory. For
+example, after switching Node.js versions, check `npm root -g` against the
+saved `install.root`. Restore the original environment and reopen KeepKit if
+you changed `PATH` in your shell. In the queue report, `r` retries failed checks
+and returns to review. Only `y` starts the reviewed commands.
+
 The command is shown in the status bar for confirmation; its output streams into
 panel `[3] update` in real time and the TUI stays responsive. One update runs at a
 time; a command gets 10 minutes (a sudo password prompt inside it fails fast instead

@@ -113,9 +113,9 @@ func ManagerRoot(ctx context.Context, manager, executable string) string {
 
 const scanTimeout = "timed out · retry"
 
-// Root checks use fixed instructions because a manager may print arbitrary
+// RootHint uses fixed instructions because a manager may print arbitrary
 // terminal text or private configuration when its query fails.
-func rootProblem(manager string) string {
+func RootHint(manager string) string {
 	switch manager {
 	case "brew":
 		return "check brew --cellar"
@@ -174,7 +174,7 @@ func Scan(ctx context.Context) []Source {
 func inventory(ctx context.Context, manager, root string) Source {
 	s := Source{Manager: manager}
 	if !filepath.IsAbs(root) || strings.IndexFunc(root, unicode.IsControl) >= 0 {
-		s.Problem = rootProblem(manager)
+		s.Problem = RootHint(manager)
 		return s
 	}
 	var items []Item

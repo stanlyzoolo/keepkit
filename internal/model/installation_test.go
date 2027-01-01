@@ -158,3 +158,91 @@ func TestDelayedProbeCannotVerifyUpdate(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateChecksBeforeConfirmation(t *testing.T) {
+	for _, tt := range []struct{ change, want string }{
+		{"manager missing", "npm missing from PATH"},
+		{"other prefix", "npm root -g"},
+		{"failed query", "npm root -g"},
+		{"package missing", "saved installation"},
+		{"stale version", "version changed"},
+		{"ready", ""},
+	} {
+		t.Run(tt.change, func(t *testing.T) {
+			tool, manifest, marker := npmFixture(t)
+			m := batchModel(tool.Name)
+			m.tools[0] = tool
+			m.focus = focusBrief
+			check := stepBatch(&m, tea.KeyMsg{Type: tea.KeyEnter})
+			switch tt.change {
+			case "manager missing":
+				t.Setenv("PATH", t.TempDir())
+			case "other prefix":
+				t.Setenv("KK_ROOT", t.TempDir())
+			case "failed query":
+				t.Setenv("KK_ROOT", "private manager output")
+			case "package missing":
+				if err := os.Remove(manifest); err != nil {
+					t.Fatal(err)
+				}
+			case "stale version":
+				npmManifest(t, manifest, "2.0.0")
+			}
+			stepBatch(&m, check())
+			if tt.want == "" {
+				if m.mode != modeConfirmUpdate {
+					t.Fatal(m.statusMsg)
+				}
+			} else if m.mode != modeNormal || !strings.Contains(m.statusMsg, tt.want) || strings.Contains(m.statusMsg, "private manager output") || strings.Contains(m.statusMsg, "update_cmd") {
+				t.Fatalf("want %q before confirmation, mode=%d status=%q", tt.want, m.mode, m.statusMsg)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatal("update ran without confirmation")
+			}
+		})
+	}
+}
+
+func TestQueueRetryAfterPrefixRestored(t *testing.T) {
+	tool, _, marker := npmFixture(t)
+	m := batchModel(tool.Name)
+	m.tools[0] = tool
+	t.Setenv("KK_ROOT", t.TempDir())
+	stepBatch(&m, keyRunes("4"))
+	check := stepBatch(&m, tea.KeyMsg{Type: tea.KeyEnter})
+	stepBatch(&m, check())
+	if m.batch.phase != batchReport || m.batch.count(batchFailed) != 1 || !strings.Contains(stripANSI(m.View()), "npm root -g") {
+		t.Fatal(stripANSI(m.View()))
+	}
+	t.Setenv("KK_ROOT", tool.Install.Root)
+	retry := stepBatch(&m, keyRunes("r"))
+	stepBatch(&m, retry())
+	if m.batch.phase != batchReview || !strings.Contains(stripANSI(m.View()), "npm install -g typescript") {
+		t.Fatal(stripANSI(m.View()))
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("retry bypassed confirmation")
+	}
+}
+
+func TestQueueDetectsVersionChangeDuringReviewCheck(t *testing.T) {
+	tool, manifest, marker := npmFixture(t)
+	m := batchModel(tool.Name)
+	m.tools[0] = tool
+	stepBatch(&m, keyRunes("4"))
+	stepBatch(&m, tea.KeyMsg{Type: tea.KeyEnter})
+	msg := planFor(m, nil)
+	// Another process upgraded the package between the local probe and detection.
+	npmManifest(t, manifest, "2.0.0")
+	msg.plan, msg.err = updater.Prepare(tool)
+	if msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	stepBatch(&m, msg)
+	if m.batch.count(batchFailed) != 1 || !strings.Contains(m.batch.items[0].detail, "version changed") {
+		t.Fatalf("%+v", m.batch.items)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("preparation launched an update")
+	}
+}

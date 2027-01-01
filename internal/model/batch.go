@@ -3,7 +3,6 @@ package model
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -236,10 +235,7 @@ func (m *Model) checkNextBatchItem() tea.Cmd {
 			if !version.IsNewer(result.installed, item.target) {
 				return result
 			}
-			result.plan, result.err = updater.Detect(item.tool)
-			if result.err == nil {
-				_, result.err = exec.LookPath(result.plan.Argv[0])
-			}
+			result.plan, result.err = updater.Prepare(item.tool)
 			return result
 		})
 	}
@@ -272,6 +268,8 @@ func (m *Model) acceptBatchPlan(msg batchPlanMsg) tea.Cmd {
 		item.result, item.detail = batchSkipped, "unknown manager · set update_cmd"
 	case msg.err != nil:
 		item.result, item.detail = batchFailed, msg.err.Error()
+	case !msg.plan.MatchesInstalled(msg.installed):
+		item.result, item.detail = batchFailed, "version changed · retry review"
 	default:
 		item.plan = msg.plan
 	}

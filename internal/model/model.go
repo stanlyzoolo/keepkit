@@ -197,7 +197,7 @@ type selfCheckMsg struct {
 	err    error
 }
 
-// updateDetectedMsg carries the result of updater.Detect for a tool, run in a
+// updateDetectedMsg carries the result of updater.Prepare for a tool, run in a
 // tea.Cmd because detection spawns subprocesses (go version -m, cargo install
 // --list) and must never run on the Update thread. The handler enters the
 // confirm mode on success and shows a hint on ErrUnknownManager.
@@ -1384,6 +1384,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.setStatus("no known updater for " + msg.tool + " — set update_cmd or [o] releases")
 			}
 			return m, m.setStatus("update detect failed: " + msg.err.Error())
+		}
+		if !msg.self && !msg.plan.MatchesInstalled(m.versions[msg.tool].Installed) {
+			return m, m.setStatus("version changed · [r] refresh before updating")
 		}
 		m.updatePlan = msg.plan
 		m.updateTarget = msg.tool

@@ -11,8 +11,13 @@ update rides this same pipeline; its banner, version gate and restart are descri
 ## Imported tools
 
 For an automatic update, `updater.Detect` records the imported package,
-command, local version and directory identity in the plan. Immediately before
-launch, `Plan.Command` resolves the manager executable once. It checks that
+command, local version and directory identity in the plan. Both Brief and
+the queue use `updater.Prepare` to validate the command before review.
+`Plan.MatchesInstalled` checks the snapshot against the version in Brief or
+the local probe from the queue. A version mismatch requires a refresh.
+
+`Plan.Command` resolves the executable once per check, first during preparation
+and again at launch. Only the launch step starts the updater. It checks that
 the active install directory and the saved path both refer to the reviewed
 directory, then rereads the package and command. A symlink to the same
 directory is fine. A redirected symlink, an unavailable manager root, a

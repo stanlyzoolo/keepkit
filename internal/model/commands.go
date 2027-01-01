@@ -493,7 +493,7 @@ type updateLine struct {
 const updateTimeout = 10 * time.Minute
 
 // detectUpdateCmd resolves the update Plan for t off the Update thread —
-// updater.Detect spawns subprocesses (go version -m, cargo install --list) and
+// updater.Prepare spawns subprocesses (go version -m, cargo install --list) and
 // must never run inside Update(), like every other probe. Emits an
 // updateDetectedMsg; the handler enters the confirm mode or shows a hint.
 //
@@ -503,7 +503,7 @@ const updateTimeout = 10 * time.Minute
 // acceptsUpdateDetect).
 func detectUpdateCmd(t loader.Tool, self bool) tea.Cmd {
 	return safeCmd("detectUpdateCmd", func() tea.Msg {
-		plan, err := updater.Detect(t)
+		plan, err := updater.Prepare(t)
 		return updateDetectedMsg{tool: t.Name, plan: plan, err: err, self: self}
 	})
 }
