@@ -274,6 +274,7 @@ type Model struct {
 	tools               []loader.Tool
 	versions            map[string]VersionInfo
 	installEpoch        map[string]uint64
+	entryEpoch          map[string]uint64
 	repoStatus          map[string]string
 	repoCards           map[string]version.RepoCard
 	changelogData       map[string]changelogMsg
@@ -805,7 +806,7 @@ func (m *Model) startToolUpdate() tea.Cmd {
 	if !m.hasUpdate(t.Name) {
 		return m.setDiagnostic(m.updateHint(t))
 	}
-	return detectUpdateCmd(t, false)
+	return m.entryCmd(t.Name, detectUpdateCmd(t, false))
 }
 
 // dismissSelfLog releases a *completed* self-update log's claim on panel [3],
@@ -1010,7 +1011,7 @@ func (m Model) Init() tea.Cmd {
 	if mt, ok := m.selectedMeta(); ok && m.helpMode == helpModeHelp {
 		cached := m.helpCache[mt.Name]
 		if cached[helpModeHelp] == "" {
-			cmds = append(cmds, helpForTool(mt, helpModeHelp))
+			cmds = append(cmds, m.entryCmd(mt.Name, helpForTool(mt, helpModeHelp)))
 		}
 	}
 	if t, ok := m.selectedTool(); ok && t.GitHub != "" {
@@ -1021,13 +1022,20 @@ func (m Model) Init() tea.Cmd {
 		// The mark reaches the model Bubble Tea keeps even though Init's receiver
 		// is a copy: a map header points at the same table.
 		m.markReadmeLoading(t.Name)
-		cmds = append(cmds, fetchReadmeCmd(t.GitHub, t.Name))
+		cmds = append(cmds, m.entryCmd(t.Name, fetchReadmeCmd(t.GitHub, t.Name)))
 	}
 	return tea.Batch(cmds...)
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	defer logx.Recover("model.Update")
+
+	if result, ok := msg.(entryResult); ok {
+		if m.entryEpoch[result.name] != result.epoch {
+			return m, nil
+		}
+		msg = result.msg
+	}
 
 	var cmd tea.Cmd
 
@@ -2631,14 +2639,14 @@ func (m *Model) switchHelpMode(mode int) tea.Cmd {
 		// a [r] refresh in [2] just fired (see autoFetchCmdsForSelected).
 		if t, ok := m.selectedTool(); ok && m.needsReadme(t) {
 			m.markReadmeLoading(t.Name)
-			return fetchReadmeCmd(t.GitHub, t.Name)
+			return m.entryCmd(t.Name, fetchReadmeCmd(t.GitHub, t.Name))
 		}
 		return nil
 	}
 	if m.helpCache[mt.Name][mode] == "" {
 		m.helpLoadingFor = mt.Name
 		m.setHelpContent()
-		return helpForTool(mt, mode)
+		return m.entryCmd(mt.Name, helpForTool(mt, mode))
 	}
 	m.setHelpContent()
 	m.helpViewport.GotoTop()

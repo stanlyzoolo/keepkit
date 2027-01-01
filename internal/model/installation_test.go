@@ -13,6 +13,7 @@ import (
 	"github.com/stanlyzoolo/keepkit/internal/discovery"
 	"github.com/stanlyzoolo/keepkit/internal/loader"
 	"github.com/stanlyzoolo/keepkit/internal/updater"
+	"github.com/stanlyzoolo/keepkit/internal/version"
 )
 
 // Run only our fake manager, including on the failure paths. A marker file
@@ -244,5 +245,47 @@ func TestQueueDetectsVersionChangeDuringReviewCheck(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("preparation launched an update")
+	}
+}
+
+func TestReimportUsesSelectedInstallation(t *testing.T) {
+	t.Cleanup(loader.SetConfigDirForTesting(t.TempDir()))
+	tool, _, _ := npmFixture(t)
+	item, ok := tool.Install.Current()
+	if !ok {
+		t.Fatal("missing fixture")
+	}
+	m := New([]loader.ToolMeta{{Name: "tsc", GitHub: "old/tsc"}})
+	stepBatch(&m, tea.WindowSizeMsg{Width: 120, Height: 24})
+	old := installedMsg{toolName: "tsc", installed: "9.0.0", present: true}
+	stepBatch(&m, old)
+	stepBatch(&m, remoteMsg{toolName: "tsc", latest: "v10.0.0", conclusive: true})
+	m.lastRun["tsc"] = "/old/bin/tsc --help"
+	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(version.SetConfigDirForTesting(t.TempDir()))
+	seedReadmeCache(t, "old/tsc", "# Old command")
+	initial := m.Init()().(tea.BatchMsg)
+	late := initial[len(initial)-1]()
+	setupKeys(&m, "u", "enter", "d")
+	stepBatch(&m, inventoryMsg{m.setup, []discovery.Source{{Manager: "npm", Items: []discovery.Item{item}}}})
+	setupKeys(&m, "enter")
+	if m.mode != modeNormal || len(m.tools) != 1 || m.tools[0].Install == nil {
+		t.Fatal(m.View())
+	}
+	if strings.Contains(stripANSI(m.View()), "9.0.0") || m.hasUpdate("tsc") {
+		t.Error("old version survived reimport")
+	}
+	stepBatch(&m, m.fetchInstalledCmd(m.tools[0])())
+	stepBatch(&m, late)
+	if content, _ := m.readmeContent("tsc"); strings.Contains(content, "Old command") {
+		t.Error("old README survived reimport")
+	}
+	stepBatch(&m, old) // A direct refresh may finish after the new probe.
+	if got := m.versions["tsc"].Installed; got != "1.0.0" {
+		t.Errorf("reimported version = %q", got)
+	}
+	setupKeys(&m, "enter")
+	if got := m.runInput.Value(); got != launchPath(item.Path) {
+		t.Errorf("run prompt = %q", got)
 	}
 }

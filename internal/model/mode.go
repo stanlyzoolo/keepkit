@@ -219,6 +219,38 @@ func (m Model) updateTrackInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
+// A command name may immediately be reused for a different installation.
+func (m *Model) forgetEntry(name string) {
+	m.forgetChecks(name)
+	delete(m.helpCache, name)
+	delete(m.repoCards, name)
+	delete(m.versions, name)
+	delete(m.repoStatus, name)
+	delete(m.changelogData, name)
+	delete(m.readmeData, name)
+	delete(m.remoteAnswered, name)
+	delete(m.releaseIssues, name)
+	delete(m.lastRun, name)
+	m.invalidateProbes(name)
+	if m.entryEpoch == nil {
+		m.entryEpoch = make(map[string]uint64)
+	}
+	m.entryEpoch[name]++
+	if m.helpLoadingFor == name {
+		m.helpLoadingFor = ""
+	}
+	if m.refreshingFor == name {
+		m.refreshingFor = ""
+	}
+	if m.launchingFor == name {
+		m.launchingFor = ""
+	}
+	if m.updateLogFor == name && m.updatingFor == "" && !m.selfUpdateLog {
+		m.updateLogFor = ""
+		m.updateOutcome = updateOutcome{}
+	}
+}
+
 func (m Model) updateUntrackConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
@@ -236,8 +268,7 @@ func (m Model) updateUntrackConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.pendingLaunchName == m.untrackTarget {
 			m.pendingLaunchName, m.pendingLaunchCommand = "", ""
 		}
-		m.forgetChecks(m.untrackTarget)
-		delete(m.releaseIssues, m.untrackTarget)
+		m.forgetEntry(m.untrackTarget)
 		m.tools = loader.ToolsFromMeta(m.meta)
 		m.untrackTarget = ""
 		// Keep metaSelected at the same index so selection lands on the next
@@ -304,17 +335,7 @@ func (m Model) updateRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.tools = loader.ToolsFromMeta(m.meta)
-		m.forgetChecks(old)
-		delete(m.helpCache, old)
-		delete(m.repoCards, old)
-		delete(m.versions, old)
-		delete(m.repoStatus, old)
-		delete(m.changelogData, old)
-		delete(m.readmeData, old)
-		delete(m.readmeLoading, old)
-		delete(m.remoteAnswered, old)
-		delete(m.releaseIssues, old)
-		delete(m.lastRun, old)
+		m.forgetEntry(old)
 		// Displayed index, not a raw m.meta one — the update partition can
 		// reorder rows between the two (same rule as updateTrackInput).
 		m.metaSelected = m.indexOfMeta(newName)
@@ -385,7 +406,7 @@ func (m Model) updateRunInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// not retire it either (setStickyStatus bumps the seq for that).
 		m.launchingFor = mt.Name
 		m.setStickyStatus("launching " + mt.Name + " in " + plan.Terminal + "…")
-		return m, startLaunchCmd(plan, mt.Name, command)
+		return m, m.entryCmd(mt.Name, startLaunchCmd(plan, mt.Name, command))
 	case "esc":
 		m.mode = modeNormal
 		m.runInput.Blur()
@@ -431,15 +452,19 @@ func flushPendingLaunch(mdl tea.Model, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.setStatus(launchFallbackStatus(name)), execToolCmd(name, command))
 }
 
+func (m *Model) invalidateProbes(name string) {
+	if m.installEpoch == nil {
+		m.installEpoch = make(map[string]uint64)
+	}
+	m.installEpoch[name]++
+}
+
 // beginUpdate starts a confirmed plan. Single and batch updates share the
 // same process guard, terminal log and timeout.
 func (m *Model) beginUpdate(target string) tea.Cmd {
 	// Discard outstanding local probes for this tool only.
-	if m.installEpoch == nil {
-		m.installEpoch = make(map[string]uint64)
-	}
 	m.checks().local.forget(target)
-	m.installEpoch[target]++
+	m.invalidateProbes(target)
 	m.updatingFor = target
 	m.updateLog = nil
 	m.updateLogFor = target

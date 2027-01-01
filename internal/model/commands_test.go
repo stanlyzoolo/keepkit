@@ -515,7 +515,7 @@ func TestInitFetchesReadmeForSelected(t *testing.T) {
 	if !ok {
 		t.Fatal("Init must batch several commands")
 	}
-	msg, ok := batch[len(batch)-1]().(readmeMsg)
+	msg, ok := batch[len(batch)-1]().(entryResult).msg.(readmeMsg)
 	if !ok {
 		t.Fatalf("last Init command yielded %T, want readmeMsg", msg)
 	}

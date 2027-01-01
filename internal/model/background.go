@@ -141,3 +141,16 @@ func (m *Model) queueTools(tools []loader.Tool) []tea.Cmd {
 	}
 	return cmds
 }
+
+// Commands outside the check queues can outlive an untrack or rename.
+// Capture the entry generation on the event loop, never in the worker.
+type entryResult struct {
+	name  string
+	epoch uint64
+	msg   tea.Msg
+}
+
+func (m Model) entryCmd(name string, cmd tea.Cmd) tea.Cmd {
+	epoch := m.entryEpoch[name]
+	return func() tea.Msg { return entryResult{name, epoch, cmd()} }
+}

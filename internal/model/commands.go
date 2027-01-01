@@ -418,9 +418,9 @@ func (m *Model) refreshSelectedCmd(t loader.Tool) tea.Cmd {
 	return tea.Batch(
 		m.spinner.Tick,
 		m.fetchInstalledCmd(t),
-		refreshRemoteCmd(t),
-		refreshChangelogCmd(t.GitHub, t.Name),
-		refreshReadmeCmd(t.GitHub, t.Name),
+		m.entryCmd(t.Name, refreshRemoteCmd(t)),
+		m.entryCmd(t.Name, refreshChangelogCmd(t.GitHub, t.Name)),
+		m.entryCmd(t.Name, refreshReadmeCmd(t.GitHub, t.Name)),
 	)
 }
 
@@ -476,7 +476,7 @@ func (m *Model) autoFetchCmdsForSelected() tea.Cmd {
 		case m.helpCache[mt.Name][m.helpMode] == "":
 			m.helpLoadingFor = mt.Name
 			m.setHelpContent()
-			cmds = append(cmds, helpForTool(mt, m.helpMode))
+			cmds = append(cmds, m.entryCmd(mt.Name, helpForTool(mt, m.helpMode)))
 		default:
 			m.setHelpContent()
 			m.helpViewport.GotoTop()

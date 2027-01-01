@@ -234,7 +234,7 @@ func TestInitSelfCheckIsNotLast(t *testing.T) {
 	if !ok {
 		t.Fatal("Init must batch several commands")
 	}
-	if _, ok := batch[len(batch)-1]().(readmeMsg); !ok {
+	if _, ok := batch[len(batch)-1]().(entryResult).msg.(readmeMsg); !ok {
 		t.Error("last Init command is no longer the README seed — the self-check must not be appended last")
 	}
 }
