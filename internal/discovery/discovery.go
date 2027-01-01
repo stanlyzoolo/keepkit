@@ -1,0 +1,451 @@
+// Package discovery reads local package metadata without running candidate tools.
+package discovery
+
+import (
+	"context"
+	"debug/buildinfo"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/stanlyzoolo/keepkit/internal/proc"
+	"golang.org/x/mod/semver"
+)
+
+// Ref identifies one installation even when PATH or the display name changes.
+// Root is the Cellar, Cargo install root, Go bin directory or global node_modules.
+type Ref struct {
+	Manager string `yaml:"manager"`
+	Root    string `yaml:"root"`
+	Package string `yaml:"package"`
+	Command string `yaml:"command"`
+}
+
+type Item struct {
+	Ref
+	Version, Repo, Path string
+	Dependency, OnPath  bool
+}
+
+type Source struct {
+	Manager string
+	Items   []Item
+	Failed  bool
+}
+
+var commandName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._+@-]*$`)
+var packageName = regexp.MustCompile(`^@?[a-zA-Z0-9_][a-zA-Z0-9._+~-]*(/[a-zA-Z0-9_][a-zA-Z0-9._+~-]*)*$`)
+var brewOrigin = regexp.MustCompile(`(?m)^\s*(?:homepage|url|head)\s+["']([^"']+)`)
+var cargoOrigin = regexp.MustCompile(`(?m)^repository\s*=\s*["']([^"']+)`)
+var github = regexp.MustCompile(`(?i)(?:^|[/:@])github\.com[/:]([a-z0-9-]+/[a-z0-9_.-]+)`)
+var versionText = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,80}$`)
+
+func ValidCommand(name string) bool { return commandName.MatchString(name) && len(name) <= 160 }
+
+func repository(raw string) string {
+	if m := github.FindStringSubmatch(raw); m != nil {
+		return "github.com/" + strings.TrimSuffix(m[1], ".git")
+	}
+	return ""
+}
+
+func read(path string) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	data, _ := io.ReadAll(io.LimitReader(f, 4<<20))
+	return data
+}
+
+func query(ctx context.Context, exe string, args ...string) string {
+	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ANALYTICS=1", "GOTOOLCHAIN=local", "NPM_CONFIG_OFFLINE=true", "NPM_CONFIG_UPDATE_NOTIFIER=false")
+	cmd.WaitDelay = 250 * time.Millisecond
+	proc.DetachTTY(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// ManagerRoot queries the same executable the caller will use. In
+// particular, npm and brew can each have several independent prefixes.
+func ManagerRoot(ctx context.Context, manager, executable string) string {
+	switch manager {
+	case "brew":
+		return query(ctx, executable, "--cellar")
+	case "cargo":
+		for _, key := range []string{"CARGO_INSTALL_ROOT", "CARGO_HOME"} {
+			if root := os.Getenv(key); root != "" {
+				return root
+			}
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, ".cargo")
+		}
+	case "go":
+		var env struct{ GOBIN, GOPATH string }
+		if json.Unmarshal([]byte(query(ctx, executable, "env", "-json", "GOBIN", "GOPATH")), &env) != nil {
+			return ""
+		}
+		if env.GOBIN != "" {
+			return env.GOBIN
+		}
+		if parts := filepath.SplitList(env.GOPATH); len(parts) > 0 {
+			return filepath.Join(parts[0], "bin")
+		}
+	case "npm":
+		return query(ctx, executable, "root", "-g")
+	}
+	return ""
+}
+
+// Scan probes managers concurrently but returns them in a stable order.
+func Scan(ctx context.Context) []Source {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	// One slow manager should not hide completed scans. Reserve a slot per
+	// detected source and replace it only when that source finishes.
+	var results []Source
+	done := make(chan Source, 4)
+	for _, manager := range []string{"brew", "cargo", "go", "npm"} {
+		exe, err := exec.LookPath(manager)
+		if err != nil {
+			continue
+		}
+		results = append(results, Source{Manager: manager, Failed: true})
+		go func() {
+			probe, stop := context.WithTimeout(ctx, 4*time.Second)
+			defer stop()
+			done <- inventory(ctx, manager, ManagerRoot(probe, manager, exe))
+		}()
+	}
+	for range results {
+		select {
+		case src := <-done:
+			for i := range results {
+				if results[i].Manager == src.Manager {
+					results[i] = src
+					break
+				}
+			}
+		case <-ctx.Done():
+			return results
+		}
+	}
+	return results
+}
+
+func inventory(ctx context.Context, manager, root string) Source {
+	s := Source{Manager: manager}
+	if !filepath.IsAbs(root) || strings.IndexFunc(root, unicode.IsControl) >= 0 {
+		s.Failed = true
+		return s
+	}
+	var items []Item
+	if manager == "cargo" {
+		items, s.Failed = cargoItems(root)
+	} else {
+		entries, err := os.ReadDir(root)
+		if err != nil && !os.IsNotExist(err) {
+			s.Failed = true
+		}
+		var packages []string
+		for _, e := range entries {
+			name := e.Name()
+			if manager == "npm" && strings.HasPrefix(name, "@") {
+				children, _ := os.ReadDir(filepath.Join(root, name))
+				for _, child := range children {
+					packages = append(packages, name+"/"+child.Name())
+				}
+			} else {
+				packages = append(packages, name)
+			}
+		}
+		for _, pkg := range packages {
+			if ctx.Err() != nil {
+				s.Failed = true
+				break
+			}
+			if !packageName.MatchString(pkg) {
+				continue
+			}
+			var item Item
+			switch manager {
+			case "brew":
+				item = brewItem(root, pkg, "")
+			case "go":
+				item = goItem(root, pkg)
+			case "npm":
+				item = npmItem(root, pkg, "")
+			}
+			if item.Command != "" {
+				items = append(items, item)
+			}
+		}
+	}
+	for _, item := range items {
+		if !item.valid() {
+			continue
+		}
+		if !versionText.MatchString(item.Version) {
+			item.Version = ""
+		}
+		if path, err := exec.LookPath(item.Command); err == nil && item.Path != "" {
+			first, e1 := os.Stat(path)
+			candidate, e2 := os.Stat(item.Path)
+			item.OnPath = e1 == nil && e2 == nil && os.SameFile(first, candidate)
+		}
+		s.Items = append(s.Items, item)
+	}
+	slices.SortFunc(s.Items, func(a, b Item) int { return strings.Compare(a.Command, b.Command) })
+	return s
+}
+
+func (r Ref) valid() bool {
+	return filepath.IsAbs(r.Root) && ValidCommand(r.Command) && packageName.MatchString(r.Package)
+}
+
+// Current reads the selected manager again after a restart or an update. A
+// missing installation must not silently switch to another copy on PATH.
+func (r Ref) Current() (Item, bool) {
+	if !r.valid() {
+		return Item{}, false
+	}
+	var it Item
+	switch r.Manager {
+	case "brew":
+		it = brewItem(r.Root, r.Package, r.Command)
+	case "go":
+		it = goItem(r.Root, r.Command+exeSuffix())
+	case "npm":
+		it = npmItem(r.Root, r.Package, r.Command)
+	case "cargo":
+		items, _ := cargoItems(r.Root)
+		for _, i := range items {
+			if i.Ref == r {
+				it = i
+				break
+			}
+		}
+	}
+	if !versionText.MatchString(it.Version) {
+		it.Version = ""
+	}
+	if it.Ref != r {
+		return Item{}, false
+	}
+	return it, true
+}
+
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
+func goItem(root, file string) Item {
+	path := filepath.Join(root, file)
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return Item{}
+	}
+	bi, err := buildinfo.ReadFile(path)
+	if err != nil || bi.Path == "command-line-arguments" || bi.Main.Path == "" {
+		return Item{}
+	}
+	return Item{Ref: Ref{"go", root, bi.Path, strings.TrimSuffix(file, exeSuffix())}, Path: path,
+		Version: strings.TrimPrefix(bi.Main.Version, "v"), Repo: repository(bi.Main.Path)}
+}
+
+// Registry installs store the upstream repository in the cached crate
+// manifest. The registry URL itself points to an index, not to the tool.
+func cargoRepo(root string, fields []string) string {
+	if len(fields) > 2 && strings.HasPrefix(fields[2], "(git+") {
+		return repository(fields[2])
+	}
+	if !versionText.MatchString(fields[1]) {
+		return ""
+	}
+	registry := filepath.Join(root, "registry", "src")
+	dirs, _ := os.ReadDir(registry)
+	for _, dir := range dirs {
+		file := filepath.Join(registry, dir.Name(), fields[0]+"-"+fields[1], "Cargo.toml")
+		if m := cargoOrigin.FindSubmatch(read(file)); m != nil {
+			return repository(string(m[1]))
+		}
+	}
+	return ""
+}
+
+func cargoItems(root string) ([]Item, bool) {
+	var data struct {
+		Installs map[string]struct{ Bins []string }
+	}
+	file := filepath.Join(root, ".crates2.json")
+	if _, err := os.Stat(file); os.IsNotExist(err) {
+		return nil, false
+	}
+	if json.Unmarshal(read(file), &data) != nil {
+		return nil, true
+	}
+	var items []Item
+	for key, entry := range data.Installs {
+		fields := strings.Fields(key)
+		if len(fields) < 2 || !ValidCommand(fields[0]) {
+			continue
+		}
+		repo := cargoRepo(root, fields)
+		for _, bin := range entry.Bins {
+			if !ValidCommand(bin) {
+				continue
+			}
+			path := filepath.Join(root, "bin", bin)
+			if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			items = append(items, Item{Ref: Ref{"cargo", root, fields[0], strings.TrimSuffix(bin, exeSuffix())}, Version: fields[1], Repo: repo, Path: path})
+		}
+	}
+	return items, false
+}
+
+func npmItem(root, pkg, savedCommand string) Item {
+	var m struct {
+		Name, Version, Homepage string
+		Repository              json.RawMessage
+		Bin                     json.RawMessage
+	}
+	if json.Unmarshal(read(filepath.Join(root, pkg, "package.json")), &m) != nil || m.Name != pkg {
+		return Item{}
+	}
+	name := filepath.Base(pkg)
+	var bins map[string]string
+	if len(m.Bin) == 0 {
+		return Item{}
+	}
+	if m.Bin[0] != '"' {
+		if json.Unmarshal(m.Bin, &bins) != nil || len(bins) == 0 {
+			return Item{}
+		}
+		var names []string
+		for n := range bins {
+			if ValidCommand(n) {
+				names = append(names, n)
+			}
+		}
+		if len(names) == 0 {
+			return Item{}
+		}
+		slices.Sort(names)
+		if savedCommand != "" && slices.Contains(names, savedCommand) {
+			name = savedCommand
+		} else if !slices.Contains(names, name) {
+			name = names[0]
+		}
+	}
+	var url string
+	if json.Unmarshal(m.Repository, &url) != nil {
+		var repo struct{ URL string }
+		_ = json.Unmarshal(m.Repository, &repo)
+		url = repo.URL
+	}
+	if url == "" {
+		url = m.Homepage
+	}
+	path := filepath.Join(filepath.Dir(filepath.Dir(root)), "bin", name)
+	if runtime.GOOS == "windows" {
+		path = filepath.Join(filepath.Dir(root), name+".cmd")
+	}
+	return Item{Ref: Ref{"npm", root, pkg, name}, Version: m.Version, Repo: repository(url), Path: path}
+}
+
+func brewItem(root, pkg, savedCommand string) Item {
+	dir := filepath.Join(root, pkg)
+	entries, _ := os.ReadDir(dir)
+	best := ""
+	for _, e := range entries {
+		if !e.IsDir() || !versionText.MatchString(e.Name()) {
+			continue
+		}
+		candidate, _, _ := strings.Cut(e.Name(), "_")
+		current, _, _ := strings.Cut(best, "_")
+		if best == "" || semver.Compare("v"+candidate, "v"+current) >= 0 {
+			best = e.Name()
+		}
+	}
+	if best == "" {
+		return Item{}
+	}
+	// Prefer the keg linked by Homebrew when older installs coexist.
+	canonical, _ := filepath.EvalSymlinks(dir)
+	if linked, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(root), "opt", pkg)); err == nil && filepath.Dir(linked) == canonical {
+		best = filepath.Base(linked)
+	}
+	keg := filepath.Join(dir, best)
+	var receipt struct {
+		Dependency *bool `json:"installed_as_dependency"`
+		Requested  *bool `json:"installed_on_request"`
+	}
+	if json.Unmarshal(read(filepath.Join(keg, "INSTALL_RECEIPT.json")), &receipt) != nil {
+		return Item{}
+	}
+	// New receipts can omit installed_as_dependency entirely. Import only
+	// explicit requests by default, keeping uncertain cases in review.
+	dep := true
+	if receipt.Requested != nil {
+		dep = !*receipt.Requested
+	} else if receipt.Dependency != nil {
+		dep = *receipt.Dependency
+	}
+	files, _ := os.ReadDir(filepath.Join(keg, "bin"))
+	cmd := ""
+	base, version, _ := strings.Cut(pkg, "@")
+	for _, f := range files {
+		if !ValidCommand(f.Name()) {
+			continue
+		}
+		st, err := os.Stat(filepath.Join(keg, "bin", f.Name()))
+		if err != nil || !st.Mode().IsRegular() || st.Mode()&0111 == 0 {
+			continue
+		}
+		// During a refresh the original executable wins over any new
+		// alias, even a new command matching the formula name.
+		if f.Name() == savedCommand {
+			cmd = savedCommand
+			break
+		}
+		if cmd == "" || f.Name() == pkg || f.Name() == base || f.Name() == base+version {
+			cmd = f.Name()
+		}
+	}
+	path := ""
+	if cmd == "" {
+		if !dep {
+			return Item{}
+		}
+		cmd = pkg
+	} else {
+		path = filepath.Join(keg, "bin", cmd)
+	}
+	formula := read(filepath.Join(keg, ".brew", pkg+".rb"))
+	repo := ""
+	for _, origin := range brewOrigin.FindAllSubmatch(formula, -1) {
+		if repo = repository(string(origin[1])); repo != "" {
+			break
+		}
+	}
+	v, _, _ := strings.Cut(best, "_")
+	return Item{Ref: Ref{"brew", root, pkg, cmd}, Version: v, Repo: repo, Dependency: dep, Path: path}
+}

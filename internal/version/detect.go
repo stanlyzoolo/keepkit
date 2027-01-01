@@ -25,6 +25,12 @@ var versionRe = regexp.MustCompile(`v?(\d+\.\d+[\d.]*)`)
 // then Homebrew's directory layout, then `cargo install --list` — the last two
 // answer without running the tool.
 func InstalledVersion(t loader.Tool) (string, bool) {
+	// Imported installations carry their manager identity. Read that exact
+	// record, even if a different binary now shadows the command on PATH.
+	if t.Install != nil {
+		item, ok := t.Install.Current()
+		return item.Version, ok
+	}
 	var candidates [][]string
 
 	// TrimSpace, matching updater.Detect's update_cmd gate: a whitespace-only

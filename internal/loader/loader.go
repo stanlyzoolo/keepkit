@@ -1,6 +1,9 @@
 package loader
 
+import "github.com/stanlyzoolo/keepkit/internal/discovery"
+
 type Tool struct {
+	Install    *discovery.Ref
 	Name       string
 	GitHub     string
 	VersionCmd string
@@ -14,6 +17,7 @@ func ToolsFromMeta(meta []ToolMeta) []Tool {
 	for i, m := range meta {
 		tools[i] = Tool{
 			Name:      m.Name,
+			Install:   m.Install,
 			GitHub:    m.GitHub,
 			Source:    "meta",
 			UpdateCmd: m.UpdateCmd,

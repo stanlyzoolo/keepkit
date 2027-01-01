@@ -8,6 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/stanlyzoolo/keepkit/internal/configdir"
+	"github.com/stanlyzoolo/keepkit/internal/discovery"
 	"github.com/stanlyzoolo/keepkit/internal/logx"
 )
 
@@ -32,12 +33,13 @@ var StatusCycle = []Status{
 }
 
 type ToolMeta struct {
-	Name   string   `yaml:"name"`
-	Status Status   `yaml:"status"`
-	Added  string   `yaml:"added"`
-	Tags   []string `yaml:"tags,omitempty"`
-	Note   string   `yaml:"note,omitempty"`
-	GitHub string   `yaml:"github,omitempty"`
+	Install *discovery.Ref `yaml:"install,omitempty"`
+	Name    string         `yaml:"name"`
+	Status  Status         `yaml:"status"`
+	Added   string         `yaml:"added"`
+	Tags    []string       `yaml:"tags,omitempty"`
+	Note    string         `yaml:"note,omitempty"`
+	GitHub  string         `yaml:"github,omitempty"`
 	// UpdateCmd is an explicit update command that overrides package-manager
 	// detection. omitempty keeps meta.yaml written without the field backward
 	// compatible.
