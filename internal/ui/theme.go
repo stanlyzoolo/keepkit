@@ -73,15 +73,15 @@ type Theme struct {
 // Default is keepkit's own theme. A second theme is a second value of this
 // struct — no other file changes.
 var Default = Theme{
-	Accent:    lipgloss.Color("#DA7756"),
-	Signal:    lipgloss.Color("#E5A040"),
-	Ok:        lipgloss.Color("#6AAF6A"),
-	Danger:    lipgloss.Color("#D06060"),
-	Link:      lipgloss.Color("#5F93B8"),
+	Accent:    lipgloss.Color("#F88D67"),
+	Signal:    lipgloss.Color("#F6B94F"),
+	Ok:        lipgloss.Color("#76C68B"),
+	Danger:    lipgloss.Color("#F07880"),
+	Link:      lipgloss.Color("#79B6E6"),
 	Emphasis:  lipgloss.Color("#F2F3F5"),
-	Text:      lipgloss.Color("#A8ADB8"),
-	Dim:       lipgloss.Color("#767C88"),
-	Border:    lipgloss.Color("#454B57"),
+	Text:      lipgloss.Color("#BEC6D4"),
+	Dim:       lipgloss.Color("#98A3B7"),
+	Border:    lipgloss.Color("#596477"),
 	Surface:   lipgloss.Color("#343945"),
 	SignalDim: lipgloss.Color("#7A5A1E"),
 }
