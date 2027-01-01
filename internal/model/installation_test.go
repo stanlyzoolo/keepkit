@@ -31,6 +31,17 @@ func npmFixture(t *testing.T) (loader.Tool, string, string) {
 	}
 	manifest := filepath.Join(pkg, "package.json")
 	npmManifest(t, manifest, "1.0.0")
+	link := filepath.Join(dir, "prefix A", "bin", "tsc")
+	if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(pkg, "cli.js")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
 	marker := filepath.Join(dir, "runs")
 	t.Setenv("PATH", dir)
 	t.Setenv("KK_ROOT", root)
@@ -58,12 +69,13 @@ func npmManifest(t *testing.T, path, v string) {
 }
 
 func TestImportedUpdateRechecksTarget(t *testing.T) {
-	for _, change := range []string{"unchanged", "symlink", "switched root", "missing root", "missing package", "new version", "retargeted symlink"} {
+	for _, change := range []string{"unchanged", "symlink", "switched root", "missing root", "missing package", "missing command", "redirected command", "new version", "retargeted symlink"} {
 		t.Run(change, func(t *testing.T) {
 			tool, manifest, marker := npmFixture(t)
 			root := tool.Install.Root
-			alias := filepath.Join(t.TempDir(), "alias")
-			if err := os.Symlink(root, alias); err != nil {
+			prefix := filepath.Join(t.TempDir(), "alias")
+			alias := filepath.Join(prefix, "lib", "node_modules")
+			if err := os.Symlink(filepath.Dir(filepath.Dir(root)), prefix); err != nil {
 				t.Fatal(err)
 			}
 			if change == "retargeted symlink" {
@@ -85,6 +97,16 @@ func TestImportedUpdateRechecksTarget(t *testing.T) {
 				if err := os.Remove(manifest); err != nil {
 					t.Fatal(err)
 				}
+			case "missing command", "redirected command":
+				link := filepath.Join(filepath.Dir(filepath.Dir(root)), "bin", "tsc")
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+				if change == "redirected command" {
+					if err := os.Symlink(filepath.Join(os.Getenv("PATH"), "npm"), link); err != nil {
+						t.Fatal(err)
+					}
+				}
 			case "new version":
 				npmManifest(t, manifest, "2.0.0")
 			case "retargeted symlink":
@@ -92,10 +114,10 @@ func TestImportedUpdateRechecksTarget(t *testing.T) {
 				// Keep the original marker while both paths point into a new installation.
 				t.Setenv("KK_RUNS", marker)
 				t.Setenv("KK_ROOT", alias)
-				if err := os.Remove(alias); err != nil {
+				if err := os.Remove(prefix); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(other.Install.Root, alias); err != nil {
+				if err := os.Symlink(filepath.Dir(filepath.Dir(other.Install.Root)), prefix); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -287,5 +309,72 @@ func TestReimportUsesSelectedInstallation(t *testing.T) {
 	setupKeys(&m, "enter")
 	if got := m.runInput.Value(); got != launchPath(item.Path) {
 		t.Errorf("run prompt = %q", got)
+	}
+}
+
+func TestNpmCommandOwnership(t *testing.T) {
+	tool, _, _ := npmFixture(t)
+	meta := loader.ToolMeta{Name: tool.Name, Install: tool.Install}
+	m := New([]loader.ToolMeta{meta})
+	stepBatch(&m, tea.WindowSizeMsg{Width: 120, Height: 24})
+	setupKeys(&m, "enter")
+	if m.mode != modeRunInput {
+		t.Fatal("matching command blocked")
+	}
+	link := filepath.Join(filepath.Dir(filepath.Dir(tool.Install.Root)), "bin", "tsc")
+	other := filepath.Join(tool.Install.Root, "other")
+	if err := os.Mkdir(other, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "package.json"), []byte(`{"name":"other","version":"2.0.0","bin":{"tsc":"cli.js"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(other, "cli.js")
+	if err := os.WriteFile(target, []byte("#!/bin/sh\necho wrong\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updater.Prepare(tool); err == nil {
+		t.Error("review accepted another package's command")
+	}
+	if msg := helpForTool(meta, helpModeHelp)().(helpOutputMsg); msg.err == nil {
+		t.Error("help ran another package's command")
+	}
+	setupKeys(&m, "enter")
+	if !strings.Contains(m.statusMsg, "No executable") || m.lastRun[tool.Name] != "" {
+		t.Fatal("redirected launch was accepted")
+	}
+	m.lastRun[tool.Name] = launchPath(link)
+	setupKeys(&m, "enter")
+	if m.mode == modeRunInput {
+		t.Fatal("cached run command bypassed ownership check")
+	}
+}
+
+func TestNpmFallbackRechecksCommand(t *testing.T) {
+	tool, _, _ := npmFixture(t)
+	m := New([]loader.ToolMeta{{Name: tool.Name, Install: tool.Install}})
+	stepBatch(&m, tea.WindowSizeMsg{Width: 120, Height: 24})
+	setupKeys(&m, "enter")
+	command := m.runInput.Value()
+	stepBatch(&m, launchDoneMsg{toolName: tool.Name, command: command, err: os.ErrNotExist})
+	if m.pendingLaunchName != tool.Name {
+		t.Fatal("expected a deferred launch")
+	}
+	item, ok := tool.Install.Current()
+	if !ok {
+		t.Fatal("missing fixture")
+	}
+	if err := os.Remove(item.Path); err != nil {
+		t.Fatal(err)
+	}
+	setupKeys(&m, "esc")
+	if !strings.Contains(m.statusMsg, "No executable") || m.pendingLaunchName != "" {
+		t.Fatal("missing command accepted for fallback")
 	}
 }

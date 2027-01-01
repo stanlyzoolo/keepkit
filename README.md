@@ -299,10 +299,14 @@ binaries are named differently (`rust` installs `rustc` and `cargo`, so there is
 `rust` binary to detect from) and cask apps whose executable lives inside the `.app`
 bundle, where the path itself names no manager.
 
-Two limits are worth knowing. Detection for uv, pnpm, bun and npm reads path
-conventions, so on **Windows** their bins are `.cmd` shims keepkit does not parse —
-a pre-existing npm limitation the three new managers inherit; on macOS and Linux
-pnpm's shims are `#!/bin/sh` scripts, which keepkit does read. And a manager's **own**
+For tools tracked by name, detection for uv, pnpm, bun and npm relies on path
+conventions. On **Windows**, this lookup cannot identify packages behind
+`.cmd` shims. On macOS and Linux, KeepKit reads pnpm's shell scripts.
+Imported npm packages carry their own metadata. KeepKit checks the global
+link or standard npm Windows shim against the package's declared executable
+and skips commands that belong to another package.
+
+A manager's **own**
 binary is out of scope: `bun upgrade`, `pnpm self-update` and friends are not offered,
 those tools update themselves. A layout no check recognises normally degrades to the
 same `update_cmd` hint as an unknown manager.

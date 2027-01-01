@@ -173,14 +173,9 @@ func TestSetupLayoutAndMouse(t *testing.T) {
 
 func TestImportedPackagePinsVersionAndUpdate(t *testing.T) {
 	m := setupFixture(t)
-	root := t.TempDir()
-	manifest := filepath.Join(root, "typescript", "package.json")
-	if err := os.MkdirAll(filepath.Dir(manifest), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(manifest, []byte(`{"name":"typescript","version":"5.6.1","bin":{"tsc":"cli"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	toolFixture, manifest, _ := npmFixture(t)
+	root := toolFixture.Install.Root
+	npmManifest(t, manifest, "5.6.1")
 	m.setup.sources = []discovery.Source{{Manager: "npm", Items: []discovery.Item{{Ref: discovery.Ref{Manager: "npm", Command: "tsc", Package: "typescript", Root: root}}}}}
 	setupKeys(&m, "t", "typescript", "enter")
 	saved, err := loader.LoadMeta()

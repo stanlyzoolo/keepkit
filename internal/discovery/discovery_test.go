@@ -57,6 +57,43 @@ func TestHomebrewInventory(t *testing.T) {
 	}
 }
 
+func npmRoot(t *testing.T, prefix string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return filepath.Join(prefix, "node_modules")
+	}
+	return filepath.Join(prefix, "lib", "node_modules")
+}
+
+func linkNpm(t *testing.T, root, pkg, name, bin string) {
+	t.Helper()
+	target := filepath.Join(root, pkg, bin)
+	put(t, target, "")
+	if runtime.GOOS == "windows" {
+		put(t, filepath.Join(filepath.Dir(root), name+".cmd"), `"%dp0%\`+filepath.Join("node_modules", pkg, bin)+`" %*`)
+		return
+	}
+	link := filepath.Join(filepath.Dir(filepath.Dir(root)), "bin", name)
+	if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNpmShimMatches(t *testing.T) {
+	target := `node_modules\@org\cli\index.js`
+	script := "@ECHO off\r\n" + `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@org\cli\index.js" %*` + "\r\n"
+	if !npmShimMatches(script, target) || npmShimMatches(script, `node_modules\other\index.js`) ||
+		npmShimMatches(script+script, target) || npmShimMatches("REM "+script[strings.Index(script, `"%dp0%`):], target) {
+		t.Fatal("expected a single invocation of the selected package")
+	}
+}
+
 func TestCargoAndNpm(t *testing.T) {
 	root := t.TempDir()
 	put(t, filepath.Join(root, ".crates2.json"), `{"installs":{"ripgrep 14.1.1 (registry+example)":{"bins":["rg","missing","../bad"]}}}`)
@@ -66,7 +103,9 @@ func TestCargoAndNpm(t *testing.T) {
 	if len(cargo.Items) != 1 || cargo.Items[0].Command != "rg" || cargo.Items[0].Version != "14.1.1" || cargo.Items[0].Repo != "github.com/BurntSushi/ripgrep" {
 		t.Fatal(cargo)
 	}
-	dir := filepath.Join(root, "lib", "node_modules")
+	dir := npmRoot(t, root)
+	linkNpm(t, dir, "@org/cli", "cli", "b.js")
+	linkNpm(t, dir, "typescript", "tsc", "cli")
 	path := filepath.Join(dir, "@org", "cli", "package.json")
 	put(t, path, `{"name":"@org/cli","version":"1.0.2","repository":{"url":"git+https://github.com/owner/project.git"},"bin":{"abc":"a.js","cli":"b.js"}}`)
 	put(t, filepath.Join(dir, "typescript", "package.json"), `{"name":"typescript","version":"5.0.0","bin":{"tsserver":"server","tsc":"cli"}}`)
@@ -77,6 +116,7 @@ func TestCargoAndNpm(t *testing.T) {
 		t.Fatal(npm)
 	}
 	put(t, path, `{"name":"@org/cli","version":"2.0.0","bin":"index.js"}`)
+	linkNpm(t, dir, "@org/cli", "cli", "index.js")
 	if it, ok := npm.Items[0].Current(); !ok || it.Version != "2.0.0" {
 		t.Fatal(it)
 	}
@@ -115,6 +155,7 @@ func TestScanIsolatedManagers(t *testing.T) {
 	put(t, filepath.Join(root, "brew"), "#!/bin/sh\nexit 1")
 	put(t, filepath.Join(root, "npm"), "#!/bin/sh\necho '"+root+"/lib/node_modules'")
 	put(t, filepath.Join(root, "lib", "node_modules", "jest", "package.json"), `{"name":"jest","bin":"jest.js","version":"2.1"}`)
+	linkNpm(t, npmRoot(t, root), "jest", "jest", "jest.js")
 	got := Scan(t.Context())
 	if len(got) != 2 || got[0].Problem != "check brew --cellar" || got[1].Problem != "" || len(got[1].Items) != 1 {
 		t.Fatal(got)
@@ -122,7 +163,8 @@ func TestScanIsolatedManagers(t *testing.T) {
 }
 
 func TestSavedCommandSurvivesNewAliases(t *testing.T) {
-	root := t.TempDir()
+	root := npmRoot(t, t.TempDir())
+	linkNpm(t, root, "pkg", "tool", "cli.js")
 	manifest := filepath.Join(root, "pkg", "package.json")
 	put(t, manifest, `{"name":"pkg","version":"1.0.0","bin":{"tool":"cli.js"}}`)
 	npm := inventory(t.Context(), "npm", root).Items[0]

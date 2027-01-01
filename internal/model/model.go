@@ -1376,6 +1376,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.pendingLaunchCommand = msg.command
 				return m, nil
 			}
+			if !m.launchAvailable(msg.toolName) {
+				return m, m.setStatus("No executable for this installation")
+			}
 			return m, tea.Batch(
 				m.setStatus(launchFallbackStatus(msg.toolName)),
 				execToolCmd(msg.toolName, msg.command),
@@ -1892,20 +1895,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// (else the tool name), cursor at the end. An empty list is a no-op.
 			if m.focus == focusTools {
 				if mt, ok := m.selectedMeta(); ok {
-					m.mode = modeRunInput
 					prefill := m.lastRun[mt.Name]
-					if prefill == "" {
-						prefill = mt.Name
-						if mt.Install != nil {
-							it, ok := mt.Install.Current()
-							if !ok || it.Path == "" {
-								m.mode = modeNormal
-								cmd = m.setStatus("No executable for this installation")
-								return m, cmd
-							}
+					if mt.Install != nil {
+						it, ok := mt.Install.Current()
+						if !ok || it.Path == "" {
+							return m, m.setStatus("No executable for this installation")
+						}
+						if prefill == "" {
 							prefill = launchPath(it.Path)
 						}
+					} else if prefill == "" {
+						prefill = mt.Name
 					}
+					m.mode = modeRunInput
 					m.runInput.SetValue(prefill)
 					m.runInput.CursorEnd()
 					m.runInput.Focus()

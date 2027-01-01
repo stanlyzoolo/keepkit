@@ -379,30 +379,35 @@ func npmItem(root, pkg, savedCommand string) Item {
 	if json.Unmarshal(read(filepath.Join(root, pkg, "package.json")), &m) != nil || m.Name != pkg {
 		return Item{}
 	}
-	name := filepath.Base(pkg)
+	// The package manifest alone does not establish who owns a shared bin
+	// link. Only consider aliases actually pointing at this package.
+	preferred := filepath.Base(pkg)
 	var bins map[string]string
-	if len(m.Bin) == 0 {
+	var single string
+	if json.Unmarshal(m.Bin, &single) == nil {
+		bins = map[string]string{preferred: single}
+	} else if json.Unmarshal(m.Bin, &bins) != nil {
 		return Item{}
 	}
-	if m.Bin[0] != '"' {
-		if json.Unmarshal(m.Bin, &bins) != nil || len(bins) == 0 {
-			return Item{}
+	var names []string
+	for n := range bins {
+		if ValidCommand(n) && (savedCommand == "" || n == savedCommand) {
+			names = append(names, n)
 		}
-		var names []string
-		for n := range bins {
-			if ValidCommand(n) {
-				names = append(names, n)
-			}
+	}
+	slices.Sort(names)
+	if i := slices.Index(names, preferred); i > 0 {
+		names = slices.Insert(slices.Delete(names, i, i+1), 0, preferred)
+	}
+	var name, path string
+	for _, n := range names {
+		if link := npmExecutable(root, pkg, n, bins[n]); link != "" {
+			name, path = n, link
+			break
 		}
-		if len(names) == 0 {
-			return Item{}
-		}
-		slices.Sort(names)
-		if savedCommand != "" && slices.Contains(names, savedCommand) {
-			name = savedCommand
-		} else if !slices.Contains(names, name) {
-			name = names[0]
-		}
+	}
+	if name == "" {
+		return Item{}
 	}
 	var url string
 	if json.Unmarshal(m.Repository, &url) != nil {
@@ -413,11 +418,45 @@ func npmItem(root, pkg, savedCommand string) Item {
 	if url == "" {
 		url = m.Homepage
 	}
-	path := filepath.Join(filepath.Dir(filepath.Dir(root)), "bin", name)
-	if runtime.GOOS == "windows" {
-		path = filepath.Join(filepath.Dir(root), name+".cmd")
-	}
 	return Item{Ref: Ref{Manager: "npm", Root: root, Package: pkg, Command: name}, Version: m.Version, Repo: repository(url), Path: path}
+}
+
+func npmExecutable(root, pkg, name, bin string) string {
+	if !filepath.IsLocal(bin) {
+		return ""
+	}
+	target := filepath.Join(root, pkg, bin)
+	file, err := os.Stat(target)
+	if err != nil || !file.Mode().IsRegular() {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		prefix := filepath.Dir(root)
+		shim := filepath.Join(prefix, name+".cmd")
+		rel, err := filepath.Rel(prefix, target)
+		if err != nil || !npmShimMatches(string(read(shim)), rel) {
+			return ""
+		}
+		return shim
+	}
+	link := filepath.Join(filepath.Dir(filepath.Dir(root)), "bin", name)
+	actual, err := os.Stat(link)
+	if err != nil || !os.SameFile(file, actual) || actual.Mode().Perm()&0111 == 0 {
+		return ""
+	}
+	return link
+}
+
+// npm's cmd-shim ends the invocation with a quoted, prefix-relative
+// target and forwards all arguments. Reject unknown or ambiguous wrappers.
+func npmShimMatches(script, rel string) bool {
+	call, ok := strings.CutSuffix(strings.TrimSpace(script), "%*")
+	if !ok || strings.Contains(call, "%*") {
+		return false
+	}
+	line := strings.TrimSpace(call[strings.LastIndexByte(call, '\n')+1:])
+	target := `"%dp0%\` + rel + `"`
+	return line == target || (strings.Contains(line, `"%_prog%"`) && strings.HasSuffix(line, " "+target))
 }
 
 func brewItem(root, pkg, savedCommand string) Item {

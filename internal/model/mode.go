@@ -390,6 +390,10 @@ func (m Model) updateRunInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStickyStatus("still launching " + m.launchingFor)
 			return m, nil
 		}
+		// npm can relink a shared command while the prompt is open.
+		if !m.launchAvailable(mt.Name) {
+			return m, m.setStatus("No executable for this installation")
+		}
 		m.lastRun[mt.Name] = command
 		// An explicit new dispatch supersedes a fallback deferred while this
 		// prompt was open (a gated adapter failure landing mid-typing) —
@@ -426,6 +430,17 @@ func launchFallbackStatus(name string) string {
 	return "tab open failed — running " + name + " here"
 }
 
+// A terminal adapter may fail long after the user confirmed the prompt.
+// Recheck shared npm links at every dispatch, including deferred fallbacks.
+func (m Model) launchAvailable(name string) bool {
+	mt := loader.FindMeta(m.meta, name)
+	if mt == nil || mt.Install == nil || mt.Install.Manager != "npm" {
+		return true
+	}
+	_, ok := mt.Install.Current()
+	return ok
+}
+
 // flushPendingLaunch dispatches the exec fallback deferred by the
 // launchDoneMsg mode gate (see the pendingLaunchName field doc). Every modal
 // keystroke return in Update funnels through it: when the handler has just
@@ -449,6 +464,9 @@ func flushPendingLaunch(mdl tea.Model, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	}
 	name, command := m.pendingLaunchName, m.pendingLaunchCommand
 	m.pendingLaunchName, m.pendingLaunchCommand = "", ""
+	if !m.launchAvailable(name) {
+		return m, tea.Batch(cmd, m.setStatus("No executable for this installation"))
+	}
 	return m, tea.Batch(cmd, m.setStatus(launchFallbackStatus(name)), execToolCmd(name, command))
 }
 
