@@ -241,7 +241,15 @@ The bottom of the dialog shows the available shortcuts for each step. Press
    of Windows command wrappers may still be running.
 4. The report lists verified upgrades, failures and skipped tools. Press `r` to
    check only failed tools again, then `y` to confirm the new plan. Press `esc`
-   to return to the collection.
+   to return to the collection. After stopping, press `c` in the report to
+   review only the tools that never started.
+
+If KeepKit closes mid-update, check whether the package manager is still
+running before continuing. Wait for update checks to finish, open `4` and
+press `c` to select unfinished tools that still have an update. Review with
+`enter` and confirm with `y`. KeepKit saves only tool names in `queue.json`.
+It builds commands from the current configuration. A new confirmed queue
+replaces the previous selection.
 
 The target comes from the release shown on the card. A package manager may
 still offer an older version. KeepKit checks the installed version again after
@@ -468,6 +476,7 @@ is kept as `meta.yaml.bak`.
 
 | What | Where |
 |------|-------|
+| Unfinished queue (tool names only) | `~/.config/keepkit/queue.json` |
 | Selected theme | `~/.config/keepkit/theme` |
 | Tracker metadata | `~/.config/keepkit/meta.yaml` |
 | Version, README and self-check cache (24h TTL each) | `~/.config/keepkit/cache.json` |

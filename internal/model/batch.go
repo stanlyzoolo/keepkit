@@ -37,6 +37,7 @@ type batchItem struct {
 	tool         loader.Tool
 	from, target string
 	selected     bool
+	resumable    bool
 	plan         updater.Plan
 	result       batchResult
 	detail       string
@@ -51,6 +52,7 @@ type updateBatch struct {
 	showKeys                bool
 	keysOffset              int
 	stopping                bool
+	recoveryFailed          bool
 	cancel                  context.CancelFunc
 	generation              uint64
 }
@@ -58,6 +60,8 @@ type updateBatch struct {
 func (m *Model) openBatch() {
 	m.mode = modeBatch
 	m.batch = updateBatch{generation: m.batch.generation + 1}
+	pending, err := loader.PendingUpdates()
+	m.batch.recoveryFailed = err != nil
 	for _, mt := range m.filteredMeta() {
 		name := mt.Name
 		if !m.hasUpdate(name) {
@@ -74,6 +78,7 @@ func (m *Model) openBatch() {
 			item.result = batchSkipped
 			item.detail = "update KeepKit separately"
 		}
+		item.resumable = pending[name] && item.result == batchPending
 		m.batch.items = append(m.batch.items, item)
 	}
 }
@@ -95,6 +100,28 @@ func (b updateBatch) active() bool {
 func (b updateBatch) canSelectMore() bool {
 	for _, item := range b.items {
 		if item.result == batchPending && !item.selected {
+			return true
+		}
+	}
+	return false
+}
+
+// Save before starting each command. Keep the current item until verification
+// so a crash after installation still requires a fresh local version check.
+func (b *updateBatch) checkpoint() {
+	var names []string
+	for _, item := range b.items {
+		if (item.result == batchPending && item.selected) || (item.result != batchPending && item.resumable) {
+			names = append(names, item.tool.Name)
+		}
+	}
+	b.recoveryFailed = loader.SavePendingUpdates(names) != nil
+}
+
+func (b updateBatch) canRestore() bool {
+	for _, item := range b.items {
+		if item.resumable && ((b.phase == batchChoose && item.result == batchPending) ||
+			(b.phase == batchReport && item.result == batchSkipped)) {
 			return true
 		}
 	}
@@ -189,26 +216,42 @@ func (m *Model) batchKey(key string) tea.Cmd {
 			b.current = 0
 			return m.runNextBatchItem()
 		}
+	case "c":
+		if !b.canRestore() {
+			return nil
+		}
+		if b.phase == batchChoose {
+			for i := range b.items {
+				item := &b.items[i]
+				item.selected = item.resumable && item.result == batchPending
+			}
+			return nil
+		}
+		return m.recheckBatch(batchSkipped)
 	case "r":
 		if b.phase == batchChoose {
 			m.openBatch()
 			return nil
 		}
 		if b.phase == batchReport && b.count(batchFailed) > 0 {
-			for i := range b.items {
-				item := &b.items[i]
-				if item.result != batchFailed {
-					continue
-				}
-				item.result = batchPending
-				item.plan = updater.Plan{}
-				item.detail = ""
-				item.target = m.versions[item.tool.Name].Latest
-			}
-			return m.prepareBatch()
+			return m.recheckBatch(batchFailed)
 		}
 	}
 	return nil
+}
+
+func (m *Model) recheckBatch(result batchResult) tea.Cmd {
+	for i := range m.batch.items {
+		item := &m.batch.items[i]
+		if item.result != result || (result == batchSkipped && !item.resumable) {
+			continue
+		}
+		item.result = batchPending
+		item.plan = updater.Plan{}
+		item.detail = ""
+		item.target = m.versions[item.tool.Name].Latest
+	}
+	return m.prepareBatch()
 }
 
 // Cancellation can leave a manager probe in flight. Its answer cannot
@@ -263,6 +306,7 @@ func (m *Model) acceptBatchPlan(msg batchPlanMsg) tea.Cmd {
 	item := &b.items[msg.index]
 	m.mergeInstalled(msg.installedMsg)
 	item.from = msg.installed
+	item.resumable = false
 	switch issue := localVersionIssue(item.tool, msg.installed, msg.present); {
 	case issue != "":
 		item.result, item.detail = batchFailed, issue
@@ -296,15 +340,18 @@ func (m *Model) runNextBatchItem() tea.Cmd {
 		switch {
 		case b.stopping:
 			item.result, item.detail = batchSkipped, "stopped"
+			item.resumable = true
 		case !m.hasUpdate(item.tool.Name) || info.Installed != item.from || info.Latest != item.target:
 			item.result, item.detail = batchSkipped, "version changed · review again"
 		default:
 			b.phase = batchRunning
+			b.checkpoint()
 			m.updatePlan = item.plan
 			return m.beginUpdate(item.tool.Name)
 		}
 	}
 	b.phase = batchReport
+	b.checkpoint()
 	b.stopping = false
 	b.showKeys = false
 	b.offset = 0
@@ -376,6 +423,7 @@ func (m *Model) acceptBatchVerification(msg batchVerifiedMsg) tea.Cmd {
 	}
 	if reason := interruptionReason(m.updateOutcome.err); reason != "" {
 		item.detail = reason + " · " + item.detail
+		item.resumable = item.result == batchFailed
 	}
 	return m.runNextBatchItem()
 }

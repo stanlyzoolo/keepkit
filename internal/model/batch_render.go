@@ -32,6 +32,9 @@ func (b updateBatch) shortcuts() []batchShortcut {
 				add("a", "clear all", "Clear the selection")
 			}
 		}
+		if b.canRestore() {
+			add("c", "restore", "Select unfinished tools. Check that the previous manager has stopped.")
+		}
 		add("r", "reload", "Rebuild the list and reset the selection")
 		if b.count(batchPending) > 0 {
 			add("enter", "review", "Check versions and review commands before running")
@@ -50,6 +53,9 @@ func (b updateBatch) shortcuts() []batchShortcut {
 		}
 	case batchReport:
 		add("↑↓", "scroll", "Read the report with the arrows or j/k")
+		if b.canRestore() {
+			add("c", "review remaining", "Recheck stopped tools before confirming with y")
+		}
 		if b.count(batchFailed) > 0 {
 			add("r", "retry failed", "Review failed tools again before confirming with y")
 		}
@@ -163,6 +169,9 @@ func (m Model) batchLines(height int) []string {
 		}
 		add(s.AccentBold.Render("? / esc ") + "Return to the queue")
 		return lines
+	}
+	if b.recoveryFailed {
+		add(s.Danger.Render("Queue recovery unavailable · check queue.json"))
 	}
 	if len(b.items) == 0 {
 		add("No detected updates.")
