@@ -381,18 +381,11 @@ type CacheEntry struct {
 	Stars       int            `json:"stars,omitempty"`
 	Languages   map[string]int `json:"languages,omitempty"`
 	Readme      string         `json:"readme,omitempty"`
-	// ReadmeCheckedAt is deliberately separate from CheckedAt: the repo-card
-	// freshness gate in getRepoData is CheckedAt-only with no content check, so
-	// a successful README fetch stamping the shared timestamp would mark a
-	// deliberately stale (rate-limited) repo pass as fresh and serve a blank
-	// card for the whole TTL. Two timestamps keep the poison guards independent.
-	ReadmeCheckedAt time.Time `json:"readme_checked_at,omitzero"`
-	// ReleaseCheckedAt mirrors ReadmeCheckedAt for the release-only pass that
-	// SelfLatest makes (selfcheck.go), and is separate from CheckedAt for the
-	// same reason: getRepoData's freshness gate is CheckedAt-only with no content
-	// check, so a release-only pass stamping the shared timestamp would mark a
-	// never-fetched (or deliberately stale) repo card as fresh and serve a blank
-	// card for the whole TTL. Each poison guard owns its own timestamp.
+	// RetryCard keeps the last good timestamp for a previously fresh card
+	// when a forced check fails. The next normal lookup must retry it.
+	RetryCard bool `json:"retry_card,omitempty"`
+	// Neither README nor release-only queries settle repository metadata.
+	ReadmeCheckedAt  time.Time `json:"readme_checked_at,omitzero"`
 	ReleaseCheckedAt time.Time `json:"release_checked_at,omitzero"`
 	// ReleaseMissing records that the last conclusive release fetch answered 404
 	// ("no latest release"): a repo that never published one, a single release
@@ -503,20 +496,15 @@ func repoDataFromEntry(e CacheEntry) RepoData {
 
 type Cache map[string]CacheEntry
 
-// GetRepoData fetches release, repo info and languages for a tool's github
-// field in a single pass and returns the combined data. A cache entry within
-// TTL is served without any network call. On a miss it makes one call to each
-// endpoint and persists the result atomically via updateCacheEntry; fields
-// whose fetch fails are kept from the existing entry (stale fallback), so a
-// rate-limited release does not wipe a previously known tag or card. Freshness
-// is decided on CheckedAt alone: a failed languages fetch leaves Languages nil
-// but must not force a full three-endpoint re-fetch on every subsequent start.
-// A total failure (both release and repo info fail) is not written at all, so a
-// cold-cache outage does not poison the entry as fresh-but-empty for the TTL.
-// A partial failure — one core endpoint succeeds, the other fails transiently
-// (rate limit / network / 5xx) — still merges the successful field but does NOT
-// advance CheckedAt, so the entry stays stale and the next start retries to
-// fill the missing field instead of serving it blank for the whole TTL.
+// A repository response always sets RepoStatus, even for an empty
+// description. Older caches can carry a CheckedAt from release notes alone.
+func (e CacheEntry) cardFresh() bool {
+	return !e.RetryCard && e.RepoStatus != "" && time.Since(e.CheckedAt) < cacheTTL
+}
+
+// GetRepoData merges the release, repository info and languages. Only
+// conclusive release and repository responses settle a card for the TTL.
+// Languages are optional. A failed refresh keeps previous values available.
 func GetRepoData(githubField string) RepoData {
 	return getRepoData(githubField, false)
 }
@@ -529,9 +517,7 @@ func RefreshRepoData(githubField string) RepoData {
 	return getRepoData(githubField, true)
 }
 
-// getRepoData is the shared implementation. force skips only the freshness
-// short-circuit; the fetch, merge and conclusive-CheckedAt logic are identical
-// on both paths.
+// A forced check bypasses the TTL and can leave a warm entry due for retry.
 func getRepoData(githubField string, force bool) RepoData {
 	if githubField == "" {
 		return RepoData{}
@@ -543,7 +529,7 @@ func getRepoData(githubField string, force bool) RepoData {
 
 	cache := LoadCache()
 	entry, cached := cache[repo]
-	if !force && cached && time.Since(entry.CheckedAt) < cacheTTL {
+	if !force && cached && entry.cardFresh() {
 		d := repoDataFromEntry(entry)
 		// A fresh entry is a settled one: some earlier pass stamped CheckedAt
 		// under the conclusiveness rule below.
@@ -553,27 +539,30 @@ func getRepoData(githubField string, force bool) RepoData {
 
 	info, relErr := fetchRelease(repo)
 	repoStatus, about, stars, infoErr := fetchRepoInfo(repo)
-	langs, _ := fetchLanguages(repo)
 
 	// Surface the more actionable failure so the UI can name it instead of
 	// rendering a silent no-op. The data itself may still carry stale cache
 	// values; the error is advisory.
 	fetchErr := pickFetchErr(relErr, infoErr)
 
-	// Total fetch failure (offline / rate-limited): both the release and the repo
-	// info endpoints failed. Do not write a fresh-but-empty entry — since freshness
-	// is decided on CheckedAt alone, that would read back as a valid cache hit and
-	// suppress any retry for the full TTL. Return the stale entry (zero value if the
-	// cache was cold) so the next start retries.
+	// Skip languages when neither core endpoint returned usable data.
+	// Keep a cold miss off disk. For a failed forced refresh of a warm
+	// card, invalidate only the snapshot we actually tried to refresh.
+	retryWarm := force && entry.cardFresh()
 	if relErr != nil && infoErr != nil {
+		if retryWarm {
+			updateCacheEntry(repo, func(e CacheEntry) CacheEntry {
+				if e.CheckedAt.Equal(entry.CheckedAt) {
+					e.RetryCard = true
+				}
+				return e
+			})
+		}
 		d := repoDataFromEntry(entry)
 		d.Err = fetchErr
-		// Conclusive stays false: nothing was fetched and nothing was written, so
-		// the caller must keep retrying. The flag and not the error carries that —
-		// a definitive "no releases" arrives with a nil error on a pass that DID
-		// settle the tool, so the two cannot be derived from one another.
 		return d
 	}
+	langs, _ := fetchLanguages(repo)
 
 	// Only a conclusive pass may advance CheckedAt (mark the entry fresh). A
 	// core fetch is conclusive when it either succeeded or returned a definitive
@@ -606,6 +595,9 @@ func getRepoData(githubField string, force bool) RepoData {
 		e := existing
 		if conclusive {
 			e.CheckedAt = time.Now()
+			e.RetryCard = false
+		} else if retryWarm && e.CheckedAt.Equal(entry.CheckedAt) {
+			e.RetryCard = true
 		}
 		// The release half of the write — tuple on success, ReleaseMissing both
 		// ways — is applyReleaseOutcome's single definition, shared with the two
@@ -666,7 +658,8 @@ func getChangelog(githubField string, force bool) (ReleaseInfo, error) {
 	cache := LoadCache()
 	entry, cached := cache[repo]
 
-	if !force && cached && time.Since(entry.CheckedAt) < cacheTTL && entry.Body != "" {
+	if !force && cached && entry.Body != "" &&
+		(entry.cardFresh() || time.Since(entry.ReleaseCheckedAt) < cacheTTL) {
 		return ReleaseInfo{Tag: entry.Latest, Body: entry.Body, HtmlUrl: entry.HtmlUrl, PublishedAt: entry.PublishedAt}, nil
 	}
 
@@ -696,7 +689,7 @@ func getChangelog(githubField string, force bool) (ReleaseInfo, error) {
 	// fetch a release; this one only adds its own freshness stamp.
 	updateCacheEntry(repo, func(existing CacheEntry) CacheEntry {
 		e := applyReleaseOutcome(existing, info, nil)
-		e.CheckedAt = time.Now()
+		e.ReleaseCheckedAt = time.Now()
 		return e
 	})
 	return info, nil

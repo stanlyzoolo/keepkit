@@ -62,20 +62,9 @@ func SelfLatest() (string, error) {
 	return info.Tag, nil
 }
 
-// selfCachedTag answers the self-check from a cache entry, reporting whether the
-// entry answers at all. Either timestamp counts, since both are stamped only by a
-// conclusive pass, but they carry different guarantees: ReleaseCheckedAt is
-// written by SelfLatest alone and is an answer on its own (the tag when there is
-// one, the empty string when ReleaseMissing says there is not). CheckedAt is
-// stamped by the two passes that fetch a release alongside the repo card
-// (getRepoData and getChangelog), whose gates have no release-content check at
-// all, so it counts only when one of them actually left an answer behind — a tag
-// or the same recorded negative.
-//
-// All three release fetches maintain ReleaseMissing through applyReleaseOutcome,
-// which is what lets the answer be read off the flag instead of the tuple: a tag
-// preserved from a release that has since been deleted stays available to the
-// card and is *not* offered as an update.
+// SelfLatest and successful changelog fetches stamp ReleaseCheckedAt.
+// A full card also answers if it contains a tag or a confirmed negative.
+// Always consult ReleaseMissing before offering a preserved tag.
 func selfCachedTag(e CacheEntry) (string, bool) {
 	if time.Since(e.ReleaseCheckedAt) < cacheTTL {
 		return selfTagOf(e), true

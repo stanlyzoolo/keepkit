@@ -551,11 +551,12 @@ makes the check free. Token: `GITHUB_TOKEN` from the environment always wins ove
   during a write. The mutex serializes merges within a single process. `mutate`
   always mutates a copy of the existing entry instead of building a `CacheEntry{…}`
   literal — a literal silently drops the fields that writer does not know about. The
-  README and the self-check each have their own freshness timestamp
-  (`ReadmeCheckedAt`, `ReleaseCheckedAt`), separate from the card's `CheckedAt`, so the
-  three poison-guards stay independent: the card's gate has no content check, and a
-  narrower pass stamping the shared timestamp would serve a blank card for the whole
-  TTL. No pass may destroy another's content either: a 404 on `/releases/latest` is
+  card requires a fresh `CheckedAt`, a populated `RepoStatus` and no pending
+  `RetryCard`. A failed forced check of a fresh card marks it for retry unless
+  a concurrent check has already refreshed it. Only a conclusive card check
+  clears that marker. README uses `ReadmeCheckedAt`, while the self-check and
+  successful release-note fetches use `ReleaseCheckedAt`. A 404 on
+  `/releases/latest` is
   remembered in a flag (`ReleaseMissing`, maintained by all three release writers —
   including the changelog fetch, which is the only one still asking once the card is
   fresh — through the one shared `applyReleaseOutcome`, so no writer can keep half of
