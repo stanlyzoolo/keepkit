@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -530,8 +531,7 @@ func getRepoData(githubField string, force bool) RepoData {
 		return RepoData{}
 	}
 
-	cache := LoadCache()
-	entry, cached := cache[repo]
+	entry, cached := cachedEntry(repo)
 	if !force && cached && entry.cardFresh() {
 		d := repoDataFromEntry(entry)
 		// A fresh entry is a settled one: some earlier pass stamped CheckedAt
@@ -659,8 +659,7 @@ func getChangelog(githubField string, force bool) (ReleaseInfo, error) {
 		return ReleaseInfo{}, fmt.Errorf("cannot parse github field: %q", githubField)
 	}
 
-	cache := LoadCache()
-	entry, cached := cache[repo]
+	entry, cached := cachedEntry(repo)
 
 	if !force && cached && entry.Body != "" &&
 		(entry.cardFresh() || time.Since(entry.ReleaseCheckedAt) < cacheTTL) {
@@ -727,8 +726,7 @@ func getReadme(githubField string, force bool) (string, error) {
 		return "", fmt.Errorf("cannot parse github field: %q", githubField)
 	}
 
-	cache := LoadCache()
-	entry, cached := cache[repo]
+	entry, cached := cachedEntry(repo)
 
 	if !force && cached && time.Since(entry.ReadmeCheckedAt) < cacheTTL && entry.Readme != "" {
 		return entry.Readme, nil
@@ -962,28 +960,69 @@ func cacheFilePath() (string, error) {
 	return filepath.Join(base, "keepkit", "cache.json"), nil
 }
 
+// The immutable snapshot belongs to a particular file, including its identity:
+// another KeepKit session can atomically replace it with a file of the same size.
+// Readers never expose the shared map or its nested language maps.
+var snapshot struct {
+	sync.Mutex
+	path string
+	info os.FileInfo
+	data Cache
+}
+
+func cachedEntry(repo string) (CacheEntry, bool) {
+	entry, ok := cacheSnapshot()[repo]
+	entry.Languages = maps.Clone(entry.Languages)
+	return entry, ok
+}
+
+// LoadCache returns a private, writable copy for read-modify-write callers.
 func LoadCache() Cache {
+	data := cacheSnapshot()
+	out := make(Cache, len(data))
+	for repo, entry := range data {
+		entry.Languages = maps.Clone(entry.Languages)
+		out[repo] = entry
+	}
+	return out
+}
+
+func cacheSnapshot() Cache {
 	path, err := cacheFilePath()
 	if err != nil {
 		logx.Errorf("version.LoadCache: resolve path: %v", err)
-		return Cache{}
+		return nil
 	}
+	snapshot.Lock()
+	defer snapshot.Unlock()
+	info, err := os.Stat(path)
+	if err != nil {
+		snapshot.data, snapshot.info = nil, nil
+		if !os.IsNotExist(err) {
+			logx.Errorf("version.LoadCache: stat %s: %v", path, err)
+		}
+		return nil
+	}
+	prev := snapshot.info
+	if snapshot.path == path && prev != nil && os.SameFile(info, prev) &&
+		info.Size() == prev.Size() && info.ModTime().Equal(prev.ModTime()) {
+		return snapshot.data
+	}
+	// Stat before reading: a replacement during the read forces another
+	// lookup on the next call rather than pinning old data to a new file.
 	data, err := os.ReadFile(path)
 	if err != nil {
-		// A cold start with no cache.json yet is not an error.
 		if !os.IsNotExist(err) {
 			logx.Errorf("version.LoadCache: read %s: %v", path, err)
 		}
-		return Cache{}
+		return nil
 	}
 	var c Cache
 	if err := json.Unmarshal(data, &c); err != nil {
 		logx.Errorf("version.LoadCache: parse %s: %v", path, err)
-		return Cache{}
+		return nil
 	}
-	if c == nil { // JSON null is valid but cannot accept a map assignment.
-		return Cache{}
-	}
+	snapshot.path, snapshot.info, snapshot.data = path, info, c
 	return c
 }
 

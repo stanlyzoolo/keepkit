@@ -32,7 +32,8 @@ func SelfLatest() (string, error) {
 	// cannot fail — the call names the shape of the cache key rather than parsing.
 	repo := extractRepo(SelfRepo)
 
-	if tag, ok := selfCachedTag(LoadCache()[repo]); ok {
+	entry, _ := cachedEntry(repo)
+	if tag, ok := selfCachedTag(entry); ok {
 		return tag, nil
 	}
 
