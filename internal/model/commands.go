@@ -403,6 +403,7 @@ func (m *Model) refreshSelectedCmd(t loader.Tool) tea.Cmd {
 	if m.refreshingFor == t.Name {
 		return nil
 	}
+	m.forgetChecks(t.Name)
 	if t.GitHub == "" {
 		return tea.Batch(m.setStatus("no repo to refresh"), m.fetchInstalledCmd(t))
 	}
@@ -433,14 +434,14 @@ func (m *Model) autoFetchCmdsForSelected() tea.Cmd {
 			if _, already := m.changelogData[t.Name]; !already && m.changelogLoadingFor != t.Name {
 				m.changelogLoadingFor = t.Name
 				m.briefViewport.SetContent(m.renderCard())
-				cmds = append(cmds, fetchChangelogCmd(t.GitHub, t.Name))
+				cmds = append(cmds, m.checks().notes.schedule(t.Name, fetchChangelogCmd(t.GitHub, t.Name), true))
 			}
 		}
 		if m.needsInstalled(t) {
-			cmds = append(cmds, m.fetchInstalledCmd(t))
+			cmds = append(cmds, m.checks().local.schedule(t.Name, m.fetchInstalledCmd(t), true))
 		}
 		if m.needsRemote(t) && m.refreshingFor != t.Name && m.allowRemoteRetry(t.Name, time.Now()) {
-			cmds = append(cmds, fetchRemoteCmd(t))
+			cmds = append(cmds, m.checks().remote.schedule(t.Name, fetchRemoteCmd(t), true))
 		}
 	}
 	if mt, ok := m.selectedMeta(); ok {
@@ -463,9 +464,14 @@ func (m *Model) autoFetchCmdsForSelected() tea.Cmd {
 			// needsReadme covers the [r] refresh window too: that path drops
 			// negative session entries and marks the forced fetch in flight.
 			// Returning to the tool meanwhile won't send a second request.
-			if t, ok := m.selectedTool(); ok && m.needsReadme(t) {
-				m.markReadmeLoading(t.Name)
-				cmds = append(cmds, fetchReadmeCmd(t.GitHub, t.Name))
+			if t, ok := m.selectedTool(); ok {
+				q := &m.checks().readme
+				if m.needsReadme(t) {
+					m.markReadmeLoading(t.Name)
+					cmds = append(cmds, q.schedule(t.Name, fetchReadmeCmd(t.GitHub, t.Name), true))
+				} else {
+					q.promote(t.Name)
+				}
 			}
 		case m.helpCache[mt.Name][m.helpMode] == "":
 			m.helpLoadingFor = mt.Name

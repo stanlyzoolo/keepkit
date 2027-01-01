@@ -269,12 +269,7 @@ func (m *Model) importTools(items []discovery.Item) tea.Cmd {
 	cmds := []tea.Cmd{m.leaveSetup()}
 	if !o.first {
 		cmds = append(cmds, m.autoFetchCmdsForSelected())
-		for _, t := range m.tools[firstNew+1:] {
-			cmds = append(cmds, m.fetchInstalledCmd(t))
-			if t.GitHub != "" {
-				cmds = append(cmds, fetchRemoteCmd(t))
-			}
-		}
+		cmds = append(cmds, m.queueTools(m.tools[firstNew+1:])...)
 	}
 	msg := fmt.Sprintf("Added %d tools", len(items))
 	if len(items) == 1 {

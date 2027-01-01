@@ -227,6 +227,7 @@ func (m Model) updateUntrackConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.pendingLaunchName == m.untrackTarget {
 			m.pendingLaunchName, m.pendingLaunchCommand = "", ""
 		}
+		m.forgetChecks(m.untrackTarget)
 		delete(m.releaseIssues, m.untrackTarget)
 		m.meta = loader.RemoveMeta(m.meta, m.untrackTarget)
 		loader.SaveMeta(m.meta) //nolint:errcheck
@@ -295,6 +296,7 @@ func (m Model) updateRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.meta = updated
 		loader.SaveMeta(m.meta) //nolint:errcheck
 		m.tools = loader.ToolsFromMeta(m.meta)
+		m.forgetChecks(old)
 		delete(m.helpCache, old)
 		delete(m.repoCards, old)
 		delete(m.versions, old)
@@ -428,6 +430,7 @@ func (m *Model) beginUpdate(target string) tea.Cmd {
 	if m.installEpoch == nil {
 		m.installEpoch = make(map[string]uint64)
 	}
+	m.checks().local.forget(target)
 	m.installEpoch[target]++
 	m.updatingFor = target
 	m.updateLog = nil

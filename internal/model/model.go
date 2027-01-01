@@ -267,6 +267,7 @@ type updateOutcome struct {
 }
 
 type Model struct {
+	background          *backgroundChecks
 	roundedButtons      bool
 	tools               []loader.Tool
 	versions            map[string]VersionInfo
@@ -564,6 +565,7 @@ func New(meta []loader.ToolMeta) Model {
 	sp.Style = styles.Accent
 
 	m := Model{
+		background:      newBackgroundChecks(),
 		styles:          styles,
 		themeIndex:      themeIndex,
 		tools:           loader.ToolsFromMeta(meta),
@@ -974,7 +976,7 @@ func (m Model) Init() tea.Cmd {
 	if m.setup != nil {
 		return m.setup.scanCmd()
 	}
-	cmds := make([]tea.Cmd, 0, len(m.tools)*2+1)
+	var cmds []tea.Cmd
 	// Seed the rate-limit signal up front; on warm-cache starts remote fetches
 	// make no request, so this is the only observation that populates m.rate.
 	cmds = append(cmds, fetchRateCmd())
@@ -984,12 +986,11 @@ func (m Model) Init() tea.Cmd {
 	if m.selfCheckEnabled() {
 		cmds = append(cmds, selfCheckCmd())
 	}
-	for _, t := range m.tools {
-		cmds = append(cmds, m.fetchInstalledCmd(t))
-		if t.GitHub != "" {
-			cmds = append(cmds, fetchRemoteCmd(t))
-		}
+	// The initial selection may differ from the first metadata row.
+	if selected, ok := m.selectedTool(); ok {
+		cmds = append(cmds, m.queueTools([]loader.Tool{selected})...)
 	}
+	cmds = append(cmds, m.queueTools(m.tools)...)
 	if m.mode == modeSearch {
 		cmds = append(cmds, textinput.Blink)
 	}
@@ -1004,7 +1005,7 @@ func (m Model) Init() tea.Cmd {
 		}
 	}
 	if t, ok := m.selectedTool(); ok && t.GitHub != "" {
-		cmds = append(cmds, fetchChangelogCmd(t.GitHub, t.Name))
+		cmds = append(cmds, m.checks().notes.schedule(t.Name, fetchChangelogCmd(t.GitHub, t.Name), true))
 		// Startup fires the panel-[3] sources directly rather than through
 		// autoFetchCmdsForSelected, so the README needs its own seed — otherwise
 		// the default readme panel shows a placeholder until the selection moves.
@@ -1022,6 +1023,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 
 	switch msg := msg.(type) {
+	case checkDone:
+		return m.finishCheck(msg)
 	case inventoryMsg:
 		if m.setup != nil && msg.owner == m.setup {
 			m.setup.receive(msg.sources, m.meta)
@@ -1290,6 +1293,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// stamps CheckedAt) and that is exactly what makes the refetch worth
 		// doing. The new token is what pays for it: the limit is 5000/h from here
 		// on, not the 60 the session was running at.
+		// Discard pending work under the old credential. Active jobs still
+		// occupy their slots, and their late results will be ignored.
+		remote := &m.checks().remote
+		clear(remote.jobs)
+		remote.waiting = nil
 		clear(m.remoteAnswered)
 		clear(m.releaseIssues)
 		// autoFetchCmdsForSelected refreshes the selected tool's other sources
@@ -1306,7 +1314,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds := []tea.Cmd{m.autoFetchCmdsForSelected()}
 		for _, t := range m.tools {
 			if t.GitHub != "" && t.Name != queued {
-				cmds = append(cmds, fetchRemoteCmd(t))
+				cmds = append(cmds, remote.schedule(t.Name, fetchRemoteCmd(t), false))
 			}
 		}
 		return m, tea.Batch(cmds...)

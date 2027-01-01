@@ -106,6 +106,14 @@ The `model` package is split across files within a single package:
    Re-reading the manager record pins version checks and automatic update
    planning to the selected package. A custom `update_cmd` keeps precedence.
 
+The event loop schedules up to four local probes and four repository checks
+at once. It starts with the selected tool and moves newly selected tools to
+the front of the waiting lists. Imports and token recovery share these limits.
+Release notes and README navigation have two slots each. The initial README,
+rate check, self-check, manual refreshes and update verification run separately.
+Waiting jobs have no goroutine and start their timeout only when dispatched.
+Superseded jobs release their slots on completion without changing the model.
+
 Each tool has five data sources, split so local detection never waits on the network:
 
 - **installed** — `fetchInstalledCmd`: manager metadata for imported tools, otherwise a local subprocess (`--version`/`-V`, with brew-directory
