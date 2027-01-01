@@ -1566,7 +1566,9 @@ func (m Model) buildCard() (string, map[int]string) {
 	if hasCard && card.About != "" {
 		sb.WriteString(s.Text.Render(wrapText(card.About, inner)) + "\n")
 	}
-	if !hasCard && m.repoStatus[t.Name] == "rate-limited" {
+	if issue, failed := m.releaseIssues[t.Name]; failed {
+		sb.WriteString(s.SignalBold.Render(issue.cardHint(hasCard)) + "\n")
+	} else if !hasCard && m.repoStatus[t.Name] == "rate-limited" {
 		sb.WriteString(s.SignalBold.Render("rate limited — press a") + "\n")
 	}
 

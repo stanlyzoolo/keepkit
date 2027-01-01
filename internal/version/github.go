@@ -429,6 +429,9 @@ type ReleaseInfo struct {
 // version line and the repo card, so version and card no longer each fetch the
 // repo info separately.
 type RepoData struct {
+	// Partial means that one core endpoint succeeded and the other failed.
+	// On a total failure all returned fields come from the cache.
+	Partial     bool
 	Latest      string
 	RepoStatus  string
 	About       string
@@ -627,6 +630,7 @@ func getRepoData(githubField string, force bool) RepoData {
 		return e
 	})
 	d := repoDataFromEntry(stored)
+	d.Partial = fetchErr != nil
 	d.Err = fetchErr
 	d.Conclusive = conclusive
 	return d

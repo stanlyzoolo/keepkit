@@ -71,6 +71,7 @@ type remoteMsg struct {
 	// a repo with no releases settles the tool with a nil err, and a pass that
 	// served a stale card under a rate limit settles nothing while carrying one.
 	conclusive bool
+	partial    bool
 }
 
 // rateMsg carries a rate-limit snapshot fetched from GET /rate_limit, which
@@ -455,7 +456,7 @@ type Model struct {
 	// token validates — nothing settled under the old credential is settled
 	// under the new one.
 	remoteAnswered map[string]bool
-	releaseIssues  map[string]string
+	releaseIssues  map[string]releaseIssue
 	// readmeRender memoizes the last glamour render (see readme.go).
 	readmeRender readmeRenderCache
 	// changelogRender memoizes the last release-notes markdown conversion
@@ -1108,11 +1109,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// carried usable cache values: a fresh tag from a partial fetch, or the
 		// stale card kept on a total failure. In those cases render the data so
 		// known tags/cards survive the outage.
-		hasData := msg.latest != "" || msg.card.About != ""
-		// Only a pass the version layer calls conclusive is an answer: it stamped
-		// (or found) a fresh cache entry. A rate-limited pass may still have
-		// rendered a stale card below, and a total or partial failure arrives
-		// with a nil error — both must stay retryable.
+		hasData := msg.latest != "" || msg.card.About != "" || msg.card.RepoStatus != "" || msg.card.Stars > 0
+		// Only a conclusive answer settles this tool. An error can still
+		// carry a complete cached card or one fresh group of fields.
 		if msg.conclusive {
 			if m.remoteAnswered == nil {
 				m.remoteAnswered = make(map[string]bool)
@@ -1127,6 +1126,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// from the cache — the tool went blank for a failure it survived.
 		case hasData || msg.err == nil:
 			info := m.versions[msg.toolName]
+			// Disk cache may be absent or older than the session. Preserve
+			// complete groups of fields when one endpoint is unavailable.
+			if msg.err != nil {
+				prev := m.repoCards[msg.toolName]
+				if msg.latest == "" {
+					msg.latest = info.Latest
+					msg.card.Latest = info.Latest
+					msg.card.Body, msg.card.HtmlUrl, msg.card.PublishedAt = prev.Body, prev.HtmlUrl, prev.PublishedAt
+				}
+				if msg.card.RepoStatus == "" && msg.card.About == "" && msg.card.Stars == 0 {
+					msg.card.About, msg.card.Stars, msg.card.RepoStatus = prev.About, prev.Stars, prev.RepoStatus
+				}
+				if msg.card.Languages == nil {
+					msg.card.Languages = prev.Languages
+				}
+			}
 			info.Latest = msg.latest
 			m.versions[msg.toolName] = info
 			if msg.repoStatus != "" {
@@ -1143,6 +1158,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// render "rate limited — press a" instead of a bare failure.
 			m.repoStatus[msg.toolName] = "rate-limited"
 			m.briefViewport.SetContent(m.renderCard())
+		default:
+			if hasSel && prev.Name == msg.toolName {
+				m.briefViewport.SetContent(m.renderCard())
+			}
 		}
 		// A refresh's repo pass has landed (success or error): clear the flag so
 		// the card title drops the "refreshing … data" status back to name+about.

@@ -2297,8 +2297,7 @@ func TestNeedsRemote(t *testing.T) {
 // visit. The trap case is the one shape where a marker read off m.repoStatus
 // instead would be wrong: a rate-limited pass that still carried a stale card
 // writes "active" into repoStatus, so presence there would suppress a retry the
-// predicate still wants. (A *complete* stale card also carries Latest, which
-// makes needsRemote false for an unrelated reason and would mask the point.)
+// predicate still wants. TestOfflineCardRecovers covers a complete stale card.
 func TestNeedsRemoteSettlesOnConclusiveAnswer(t *testing.T) {
 	tool := loader.Tool{Name: "git", GitHub: "cli/cli"}
 

@@ -62,7 +62,7 @@ func TestForcedRefreshRecoversBeforeTTL(t *testing.T) {
 			SaveCache(Cache{repo: {CheckedAt: time.Now(), Latest: "v1.0.0", Body: "old notes", RepoStatus: "active", About: "old description", Readme: "# local"}})
 			offline.Store(true)
 			bad := RefreshRepoData(repo)
-			if bad.Err == nil || bad.Conclusive || bad.Latest == "" || bad.About == "" {
+			if bad.Partial != (part != "both") || bad.Err == nil || bad.Conclusive || bad.Latest == "" || bad.About == "" {
 				t.Fatalf("lost fallback: %+v", bad)
 			}
 			if !fail("release") {

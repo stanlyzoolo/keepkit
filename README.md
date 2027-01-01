@@ -429,15 +429,17 @@ one — keepkit says `saved — GITHUB_TOKEN still takes precedence` and changes
 else, rather than refetching the whole list on a credential it will not be sending.
 Replace or unset the variable in the shell instead; the overlay says so.
 
-The degraded session itself is where the ceiling bites: a large tool list costs more
-than 60 requests, so on a cold cache expect a partial fill until the hour turns. Cards
-that were already loaded keep showing what they had.
+### When GitHub is unavailable
 
-`[r]` in the brief panel now answers every press. A refresh that failed says so —
-`refresh failed: rate limited — press [a]` or `refresh failed: network error` — while
-one that fetched something stays silent, because the repainted card is the answer.
-Before, success and every kind of failure looked identical: the spinner turned and
-nothing changed.
+Brief keeps the last known release and repository data visible. A small
+`cached` label means the last check failed and the card uses saved data.
+`partial` means only one of the two checks succeeded. A normal cache hit
+within the 24-hour window needs no warning.
+
+Press `r` in Brief to retry immediately or `a` to inspect the GitHub quota.
+Returning to a failed card after a minute triggers another check. If the
+quota is exhausted, automatic retries wait at least until the known reset
+time. A successful check removes the warning.
 
 ## Data storage
 

@@ -200,7 +200,7 @@ func remoteCmd(t loader.Tool, force bool) tea.Cmd {
 		repoStatus := d.RepoStatus
 		// Rate-limited and no data came back: signal the card to render a
 		// "rate limited" hint. This gives ErrRateLimited a real runtime consumer.
-		if errors.Is(d.Err, version.ErrRateLimited) && d.Latest == "" && d.About == "" {
+		if errors.Is(d.Err, version.ErrRateLimited) && d.Latest == "" && d.About == "" && d.RepoStatus == "" {
 			repoStatus = "rate-limited"
 		}
 		return remoteMsg{
@@ -220,6 +220,7 @@ func remoteCmd(t loader.Tool, force bool) tea.Cmd {
 			rate:       version.Rate(),
 			err:        d.Err,
 			conclusive: d.Conclusive,
+			partial:    d.Partial,
 		}
 	})
 }
@@ -339,17 +340,14 @@ func (m *Model) needsInstalled(t loader.Tool) bool {
 	return !ok || !info.InstalledKnown
 }
 
-// needsRemote reports whether the network pass for t must still run.
-// Requires a GitHub ref (matching the Init() guard) and either an unknown
-// latest tag or a missing repo card — unless the pass already came back clean,
-// which is an answer even when it carried no tag at all (a repo with neither
-// releases nor tags). Without that marker the empty-Latest clause re-dispatched
-// the pass on every cursor visit; see the remoteAnswered field doc for why the
-// marker is the error and not m.repoStatus, and for the honest cost of the
-// repeat (a goroutine and a cache read, not API quota).
+// A failed check remains retryable even if a cached card has a tag.
+// A conclusive answer with no release is still a settled result.
 func (m *Model) needsRemote(t loader.Tool) bool {
 	if t.GitHub == "" {
 		return false
+	}
+	if _, failed := m.releaseIssues[t.Name]; failed {
+		return true
 	}
 	if m.remoteAnswered[t.Name] {
 		return false
@@ -359,6 +357,21 @@ func (m *Model) needsRemote(t loader.Tool) bool {
 	}
 	info := m.versions[t.Name]
 	return info.Latest == ""
+}
+
+// Reserve the next retry before dispatch so repeated visits during
+// the request cannot start another one.
+func (m *Model) allowRemoteRetry(name string, now time.Time) bool {
+	issue, failed := m.releaseIssues[name]
+	if !failed {
+		return true
+	}
+	if now.Before(issue.retryAt) {
+		return false
+	}
+	issue.retryAt = now.Add(retryDelay)
+	m.releaseIssues[name] = issue
+	return true
 }
 
 // needsReadme reports whether the README fetch for t must still run. Requires a
@@ -428,7 +441,7 @@ func (m *Model) autoFetchCmdsForSelected() tea.Cmd {
 		if m.needsInstalled(t) {
 			cmds = append(cmds, m.fetchInstalledCmd(t))
 		}
-		if m.needsRemote(t) {
+		if m.needsRemote(t) && m.refreshingFor != t.Name && m.allowRemoteRetry(t.Name, time.Now()) {
 			cmds = append(cmds, fetchRemoteCmd(t))
 		}
 	}
