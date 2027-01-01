@@ -1589,6 +1589,13 @@ func (m Model) buildCard() (string, map[int]string) {
 	if m.changelogLoadingFor == t.Name {
 		changelogContent = s.Note.Render("loading changelog…") + "\n"
 	} else if data, hasLog := m.changelogData[t.Name]; hasLog {
+		// The separate changelog response may belong to a prior release.
+		// Keep the body and link together with the version shown above.
+		mismatched := data.tag != "" && data.tag != card.Latest
+		fallback := data.err != nil && (card.Body != "" || card.HtmlUrl != "")
+		if card.Latest != "" && (mismatched || fallback) {
+			data = changelogMsg{toolName: t.Name, tag: card.Latest, body: card.Body, htmlUrl: card.HtmlUrl, publishedAt: card.PublishedAt}
+		}
 		changelogContent = m.renderChangelogBlock(data)
 		// Only a successful fetch with a URL leads with one — that is the line
 		// to register, and it comes from the same data the block rendered from,
@@ -1970,7 +1977,11 @@ func (c *changelogRenderCache) lines(body string, width int) []mdLine {
 func (m Model) renderChangelogBlock(msg changelogMsg) string {
 	s := m.sty()
 	if msg.err != nil {
-		return changelogIndent + s.Text.Render("changelog unavailable: "+msg.err.Error()) + "\n"
+		hint := "notes failed · [r] retry"
+		if errors.Is(msg.err, version.ErrRateLimited) {
+			hint = "rate limited · [a] quota"
+		}
+		return changelogIndent + s.Text.Render(hint) + "\n"
 	}
 	var sb strings.Builder
 	// The release notes alone: the link to the release page and the version
@@ -2357,6 +2368,8 @@ func (m Model) readmeContent(name string) (string, bool) {
 		return "No README in " + t.GitHub + ".\nPress [H] for --help.", false
 	case errors.Is(data.err, version.ErrRateLimited):
 		return "rate limited — press a", false
+	case data.err != nil:
+		return "README unavailable.\nRetry with [r] in Brief or press [H] for --help.", false
 	}
 	return "No README for " + name + ".\nPress [H] for --help.", false
 }

@@ -48,14 +48,18 @@ func TestForcedRefreshRecoversBeforeTTL(t *testing.T) {
 						w.WriteHeader(http.StatusBadGateway)
 						return
 					}
-					fmt.Fprint(w, `{"tag_name":"v2.0.0","body":"new notes"}`)
+					if _, err := fmt.Fprint(w, `{"tag_name":"v2.0.0","body":"new notes"}`); err != nil {
+						t.Error(err)
+					}
 				},
 				repoInfo: func(w http.ResponseWriter, _ *http.Request) {
 					if fail("repo") {
 						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
-					fmt.Fprint(w, `{"description":"back online","stargazers_count":9}`)
+					if _, err := fmt.Fprint(w, `{"description":"back online","stargazers_count":9}`); err != nil {
+						t.Error(err)
+					}
 				},
 			})
 			const repo = "owner/repo"
@@ -80,5 +84,22 @@ func TestForcedRefreshRecoversBeforeTTL(t *testing.T) {
 				t.Fatalf("want failure, recovery, then cache hit; got %d metadata requests", n)
 			}
 		})
+	}
+}
+
+func TestIncompleteCacheCannotAnswerChangelog(t *testing.T) {
+	apiServer(t, apiHandlers{release: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }})
+	if _, err := GetReadme("owner/tool"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetChangelog("owner/tool"); err == nil {
+		t.Fatal("README cache hid release endpoint error")
+	}
+	updateCacheEntry("owner/tool", func(e CacheEntry) CacheEntry {
+		e.Latest = "v2"
+		return e
+	})
+	if _, err := GetChangelog("owner/tool"); err == nil {
+		t.Fatal("tag alone hid release endpoint error")
 	}
 }

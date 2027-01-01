@@ -439,7 +439,7 @@ func TestRenderChangelogBlockError(t *testing.T) {
 	m := changelogBlockModel()
 
 	got := m.renderChangelogBlock(changelogMsg{toolName: "gh", err: errors.New("boom"), body: "# ignored"})
-	if want := changelogIndent + ui.DefaultStyles().Text.Render("changelog unavailable: boom") + "\n"; got != want {
+	if want := changelogIndent + ui.DefaultStyles().Text.Render("notes failed · [r] retry") + "\n"; got != want {
 		t.Errorf("error branch = %q, want %q", got, want)
 	}
 }
@@ -4570,8 +4570,8 @@ func TestReadmePlaceholders(t *testing.T) {
 		m := readmePanelModel(t, repo)
 		m = mustModel(m.Update(readmeMsg{toolName: "rg", err: errors.New("dial tcp: no route to host")}))
 		got := stripANSI(m.renderHelpContent())
-		if !strings.Contains(got, "No README for rg.") || !strings.Contains(got, "[H]") {
-			t.Errorf("panel = %q, want the generic placeholder", got)
+		if !strings.Contains(got, "README unavailable") || !strings.Contains(got, "[r]") || !strings.Contains(got, "[H]") {
+			t.Errorf("panel = %q, want refresh and help shortcuts", got)
 		}
 	})
 	t.Run("cached content wins over a later failure", func(t *testing.T) {
@@ -4871,7 +4871,7 @@ func TestReadmeFetchGuardedWhileInFlight(t *testing.T) {
 		t.Errorf("after the response the auto-fetch batched %d cmds, want 0", n)
 	}
 
-	// A force refresh drops the entry and marks its own request, so a selection
+	// A force refresh keeps the content and marks its own request, so a selection
 	// bounce during that window does not fire a second one either.
 	_ = m.refreshSelectedCmd(loader.Tool{Name: "rg", GitHub: "BurntSushi/ripgrep"})
 	if !m.readmeLoading["rg"] {

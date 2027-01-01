@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stanlyzoolo/keepkit/internal/loader"
 	"github.com/stanlyzoolo/keepkit/internal/version"
 )
 
@@ -68,5 +69,53 @@ func TestRecoverableCardRetryWindow(t *testing.T) {
 	}
 	if m.allowRemoteRetry("rg", reset.Add(-time.Second)) || !m.allowRemoteRetry("rg", reset) || m.allowRemoteRetry("rg", reset.Add(time.Second)) {
 		t.Fatal("retry must wait for quota and suppress duplicate requests")
+	}
+}
+
+func TestFailedRefreshKeepsSessionDocuments(t *testing.T) {
+	m := readmePanelModel(t, loader.ToolMeta{Name: "rg", GitHub: "owner/rg"})
+	stepBatch(&m, readmeMsg{toolName: "rg", content: "Local copy"})
+	stepBatch(&m, changelogMsg{toolName: "rg", tag: "v1", body: "Original notes", htmlUrl: "https://github.com/owner/rg/releases/tag/v1"})
+	if cmd := m.refreshSelectedCmd(m.tools[0]); cmd == nil {
+		t.Fatal("missing refresh")
+	}
+	offline := errors.New("private URL")
+	stepBatch(&m, readmeMsg{toolName: "rg", err: offline})
+	stepBatch(&m, changelogMsg{toolName: "rg", err: offline})
+	if content, ok := m.readmeContent("rg"); !ok || !strings.Contains(content, "Local copy") {
+		t.Fatal(content)
+	}
+	if got := stripANSI(m.renderCard()); !strings.Contains(got, "Original notes") || strings.Contains(got, "private URL") {
+		t.Fatal(got)
+	}
+	stepBatch(&m, remoteMsg{toolName: "rg", latest: "v2", card: version.RepoCard{Latest: "v2", Body: "Replacement notes"}, conclusive: true})
+	stepBatch(&m, changelogMsg{toolName: "rg", tag: "v1", body: "Original notes", htmlUrl: "https://github.com/owner/rg/releases/tag/v1"})
+	card, links := m.buildCard()
+	if got := stripANSI(card); strings.Contains(got, "Original notes") || !strings.Contains(got, "Replacement notes") {
+		t.Fatal(got)
+	}
+	for _, link := range links {
+		if strings.HasSuffix(link, "/v1") {
+			t.Fatalf("old release link: %s", link)
+		}
+	}
+}
+
+func TestReleaseTagAloneDoesNotHideNotesFailure(t *testing.T) {
+	m := readmePanelModel(t, loader.ToolMeta{Name: "rg", GitHub: "owner/rg"})
+	stepBatch(&m, remoteMsg{toolName: "rg", latest: "v2", card: version.RepoCard{Latest: "v2"}, conclusive: true})
+	stepBatch(&m, changelogMsg{toolName: "rg", err: errors.New("private URL")})
+	if got := stripANSI(m.renderCard()); !strings.Contains(got, "[r] retry") || strings.Contains(got, "private URL") {
+		t.Fatal(got)
+	}
+}
+
+func TestRefreshConfirmedMissingReadme(t *testing.T) {
+	m := readmePanelModel(t, loader.ToolMeta{Name: "rg", GitHub: "owner/rg"})
+	stepBatch(&m, readmeMsg{toolName: "rg", content: "Local copy"})
+	m.refreshSelectedCmd(m.tools[0])
+	stepBatch(&m, readmeMsg{toolName: "rg", err: version.ErrNoReadme})
+	if content, ok := m.readmeContent("rg"); ok || !strings.Contains(content, "No README in") {
+		t.Fatal(content)
 	}
 }

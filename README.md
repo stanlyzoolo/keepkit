@@ -441,6 +441,10 @@ Returning to a failed card after a minute triggers another check. If the
 quota is exhausted, automatic retries wait at least until the known reset
 time. A successful check removes the warning.
 
+An open README stays readable during a temporary outage. Brief keeps
+release notes and their link paired with the displayed version, even if
+an older request finishes late.
+
 ## Data storage
 
 The tool list lives in `~/.config/keepkit/meta.yaml` — one entry per tool (`name`,

@@ -1070,7 +1070,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.toolName == m.changelogLoadingFor {
 			m.changelogLoadingFor = ""
 		}
-		m.changelogData[msg.toolName] = msg
+		// If the disk cache is unavailable we can still use the session's
+		// release notes. buildCard checks the tag against the visible version.
+		if prev := m.changelogData[msg.toolName]; msg.err == nil || prev.body == "" {
+			m.changelogData[msg.toolName] = msg
+		}
 		m.briefViewport.SetContent(m.renderCard())
 		return m, nil
 
@@ -1078,7 +1082,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		delete(m.readmeLoading, msg.toolName)
 		// Known-content-wins merge, like the repo cards: a later failure (rate
 		// limit, network) must not blank a README that was already fetched.
-		if msg.err != nil && msg.content == "" {
+		if msg.err != nil && !errors.Is(msg.err, version.ErrNoReadme) && msg.content == "" {
 			if prev, ok := m.readmeData[msg.toolName]; ok && prev.content != "" {
 				prev.err = msg.err
 				m.readmeData[msg.toolName] = prev

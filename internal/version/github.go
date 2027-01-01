@@ -680,7 +680,9 @@ func getChangelog(githubField string, force bool) (ReleaseInfo, error) {
 		if errors.Is(err, errNoReleases) {
 			markReleaseMissing(repo)
 		}
-		if cached {
+		// A README or repo-info entry alone says nothing about a release.
+		// A confirmed 404 with no retained tuple simply has no notes.
+		if entry.Body != "" || entry.HtmlUrl != "" || errors.Is(err, errNoReleases) {
 			return ReleaseInfo{Tag: entry.Latest, Body: entry.Body, HtmlUrl: entry.HtmlUrl, PublishedAt: entry.PublishedAt}, nil
 		}
 		return ReleaseInfo{}, err
