@@ -67,19 +67,17 @@ Pure TUI, no subcommands; the only flags are `--version` and `--help`.
 - **Run tools** — launch any tracked tool in a new terminal tab (tmux / iTerm2 /
   kitty / WezTerm / Terminal.app) or in the current window, without leaving keepkit
 - **Search** — `/` filters by name and tag with match highlighting and an `N/M` counter
-- **GitHub API token** — a quota gauge in the status bar, plus token management in
+- **GitHub API token** — a quota gauge in the Helpbar, plus token management in
   the `a` overlay, lifts the anonymous 60 requests/hour to 5000
 - **Session error log** — errors (and only errors) are journaled to a per-session
   file, so a misbehaving session can be researched after the fact; no errors — no file
-- **Mouse support** — scrolling, panel focus, tool selection, drag-to-copy and card
-  links all respond to the mouse
+- **Mouse support** — scroll, focus panels, select tools, drag to copy, follow
+  card links and open overlays from the bottom row
 
 The status bar carries the keys that mean the same thing in every panel, each
 panel's own actions sit in its footer, and `?` opens the full hotkeys overlay —
-every keybinding, grouped by panel. That is all you need to learn. Its left corner
-names the build you are running (`keepkit v0.1.0`), marked with the same `↑` an
-outdated tool row carries when a newer keepkit release is waiting; the quota gauge
-sits in the right corner.
+every keybinding, grouped by panel. The running build appears in the top toolbar.
+The theme button and color swatches sit at the top right.
 
 ## Installation
 
@@ -127,7 +125,50 @@ by design.
 
 ## Usage
 
-Run `keepkit` — a three-panel interface opens:
+### First run
+
+When `meta.yaml` is missing, KeepKit checks local Homebrew formulae, Cargo
+installs, Go binaries and global npm packages. It reads package metadata
+without starting the tools. Nothing is installed or upgraded during import.
+
+- **Quick start** — use `↑↓` and `space` to choose sources. Press `enter` to
+  track all direct installs or `esc` to continue without saving.
+- **Review** — press `r` to choose individual tools. Use `space` to toggle a row,
+  `a` to select or clear all visible rows, `s` to change sources and `d` to
+  show or hide Homebrew dependencies. For duplicate commands, `←→` switches
+  installations. Press `enter` to save the selection.
+- **Manual entry** — press `t` and type a command, package name, `owner/repo`
+  or GitHub URL. Check the match, switch copies with `tab` and press `enter`.
+
+After import, KeepKit checks GitHub for tools with a linked repository.
+Tools without a known repository still show their local version when available.
+Large imports can use up the [GitHub quota](#github-api-and-token).
+
+Press `d` from the main screen to discover more tools later. Review skips
+tracked commands. An existing empty tracker opens normally.
+
+### Main screen
+
+The toolbar shows the running
+version next to `keepkit`. An `↑` beside the version signals a newer release.
+Click a button or press its key to open an overlay. Each overlay shows its own shortcuts.
+
+- **`4` updates** opens the [update queue](#updating-tools). The count beside
+  the label (e.g. `3↑`) shows how many tracked tools have a newer release.
+- **`a` GitHub API** opens the rate limit and token dialog. Press `e` to enter
+  a masked token, then `enter` to validate and save. Use `d` to remove a saved
+  configuration token. A shell-provided `GITHUB_TOKEN` takes precedence.
+- **`T` Theme** opens a dropdown below the current theme. Use the arrows, `j` / `k`
+  or the mouse wheel to preview, then press `enter` or click a theme to save it.
+  Press `esc` to restore the previous colors. Lowercase `t` still tracks a tool.
+- **`?` Keys** lists the shortcuts for each panel.
+
+KeepKit uses the terminal background by default. The other ten presets include
+Gruvbox Dark, Nord, Catppuccin Mocha, Dracula, Tokyo Night, Kanagawa Wave,
+One Dark, Rosé Pine Dawn, Solarized Light and GitHub Light. Each supplies its
+own background inside the app.
+
+### Panels
 
 - **`[1] Tools`** — the tracker list, each row carrying its installed version:
   search, tag grouping, track / untrack / rename, and `enter` to run the selected
@@ -149,10 +190,10 @@ Run `keepkit` — a three-panel interface opens:
   instead, and keeps it afterwards under a line saying how the update ended.
 
 Focus moves with `←` / `→` or the digits `1` / `2` / `3` (each panel's number is in
-its title, and the focused panel is marked with `▸` as well as by color). The status
-bar carries the six keys that do the same thing in every focus — `t` track, `u`
-untrack, `m` rename, `a` api, `?` keys, `q` quit — centered between the running
-version on the left and the quota gauge on the right. Everything panel-local sits in
+its title, and the focused panel is marked with `▸` as well as by color). The Helpbar keeps
+`t` track, `u` untrack, `m` rename, `?` keys and `q` quit between `updates` on the left
+and GitHub API on the right.
+Everything panel-local sits in
 that panel's own footer: `/` filter, `enter` run and `space` group in `[1]`, the
 card's actions in `[2]`. Press `?` any time for the full hotkeys overlay, grouped by
 panel.
@@ -171,6 +212,29 @@ keeps pointing at the repo, so nothing about the release data changes, while the
 installed version, the `↑` marker and the comparison behind it start working.
 
 ## Updating tools
+
+Press `4` from any panel to update several tools. The list includes tools marked
+`↑` and follows the order in Tools. KeepKit itself stays separate. Tools with a
+custom `update_cmd` start unchecked.
+
+The bottom of the dialog shows the available shortcuts for each step. Press
+`?` for details and `?` or `esc` to return to the same selection and scroll position.
+
+1. Move with `j` / `k` or the arrows. Press `space` to toggle a tool, `a` to
+   select all or clear the selection, and `r` to reload the list.
+2. Press `enter` to check installed versions, identify package managers and
+   review the commands. Scroll with `j` / `k`. Press `esc` to go back.
+3. Press `y` to run the reviewed commands one at a time. A failure leaves the
+   remaining queue running. Press `s` to stop after the current tool.
+4. The report lists verified upgrades, failures and skipped tools. Press `r` to
+   check only failed tools again, then `y` to confirm the new plan. Press `esc`
+   to return to the collection.
+
+The target comes from the release shown on the card. A package manager may
+still offer an older version. KeepKit checks the installed version again after
+each successful command and reports an unchanged or partial upgrade as a failure.
+
+### Updating one tool
 
 ![in-TUI update — the card puts the installed version against the latest release, enter detects the package manager and asks to confirm its command, and the manager's output streams into panel [3] until it reports the outcome and the version keepkit verified afterwards](demo/update.gif)
 
@@ -282,8 +346,8 @@ keepkit v0.5.0 available — U update  X dismiss
 
 `U` updates through the same pipeline as any tool — manager detection, confirmation,
 live log in panel `[3]` (visible whichever tool is selected, even with an empty
-tracker). `X` folds the notice into a compact `U update` cell beside the version in the
-bar's right corner, where `U` keeps working; nothing is written to disk, so a dismissed notice returns on the next
+tracker). `X` folds the notice into a compact `U update keepkit` hint on the left
+of the status bar. The shortcut stays active and the notice returns on the next
 launch. After a successful update the bar reads `keepkit updated — U restart`:
 `U` replaces the running process with the new binary — same terminal tab, same tmux
 pane, same arguments. On Windows there is no in-place restart: keepkit prints
@@ -316,11 +380,9 @@ its README in panel `[3]`; a cold start with a large list and no token can hit t
 limit — cards stay empty until the window resets. The keepkit release check adds one
 more request per 24 hours (none on a dev build).
 
-Quota usage sits in the right corner of the status bar (`api ▮▮░░░░░░░░░░ 12/60`) for
-the whole session once the numbers are known, and the fill turns red as the window
-runs out. It is also the only visible sign that keepkit has an API surface at all, so
-hiding it at rest hid the overlay with it; on a narrow terminal it is the first thing
-the corner drops. The `a` key opens the API status overlay: token source, quota usage with a warning icon
+The GitHub API button shows requests used and the limit as soon as the quota
+is known. The meter turns red as the quota runs out. Narrow terminals keep
+the numbers when the meter no longer fits. The `a` key opens the API status overlay: token source, quota usage with a warning icon
 and the reset time; right in the overlay a token can be entered (validated before it
 is saved), removed or the numbers refreshed.
 
@@ -334,8 +396,7 @@ shows the `rate limited — press a` hint.
 request a dead credential carries, while the very same URLs work fine with no token at
 all — so keepkit retries once without it and carries on unauthenticated at 60
 requests per hour. The token file is left alone; it is simply unused until you replace
-it. The state is visible rather than silent: the gauge gains a `✕` (`api✕ ▮▮▮▮░░░░░░░░
-34/60`, or just `api✕` when the bar is narrow), and `a` explains it —
+it. The button shows `API✕` and pressing `a` reveals the reason, for example
 `token config (ghp_••••••••3f2a) — rejected (HTTP 401)`, with the mask kept so you can
 tell which credential to swap. Enter a working one with `[e]` and every card refetches
 at once, without a restart, at the restored 5000 per hour.
@@ -359,14 +420,22 @@ nothing changed.
 ## Data storage
 
 The tool list lives in `~/.config/keepkit/meta.yaml` — one entry per tool (`name`,
-`status`, `added`, optionally `tags`, `note`, `github`, `update_cmd`). The file is
-fully managed from the TUI; editing it by hand is not required but safe — writes are
+`status`, `added`, optionally `tags`, `note`, `github`, `update_cmd` and `install`).
+Imported tools record the manager, local root directory, package and command
+under `install` so another copy on `PATH` cannot change which version is tracked.
+Before running an automatic update, KeepKit checks the active manager's
+installation directory and the package version again. If either changed,
+restore the original environment and refresh the tool before retrying.
+An explicit `update_cmd` takes precedence and controls its own destination.
+
+The file is fully managed from the TUI; editing it by hand is not required but safe — writes are
 atomic. `tags` stays a list in the file format, but a tool has **one** tag: a longer
 legacy list is read as its first entry, and the file as it was before that migration
 is kept as `meta.yaml.bak`.
 
 | What | Where |
 |------|-------|
+| Selected theme | `~/.config/keepkit/theme` |
 | Tracker metadata | `~/.config/keepkit/meta.yaml` |
 | Version, README and self-check cache (24h TTL each) | `~/.config/keepkit/cache.json` |
 | GitHub token (`0600`) | `~/.config/keepkit/token` |

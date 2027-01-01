@@ -45,6 +45,9 @@ graph TD
     updater --> loader
     updater --> proc
     ui --> loader
+    loader --> discovery[internal/discovery]
+    model --> discovery
+    discovery --> proc
     loader --> logx
     loader --> configdir
     logx --> configdir[internal/configdir]
@@ -53,6 +56,7 @@ graph TD
 | Package | Responsibility |
 |---|---|
 | `internal/configdir` | Resolve the base user-config dir: `~/.config/keepkit` on macOS/Linux (`$XDG_CONFIG_HOME` else `~/.config`), `%AppData%\keepkit` on Windows. Pure `baseFor(goos, …)` core + `Base()` wrapper; stdlib-only bottom leaf shared by `loader`/`version`/`logx`/`main` |
+| `internal/discovery` | Read local inventories from Homebrew, Cargo, Go and npm and resolve the selected installation on subsequent runs |
 | `internal/launcher` | Decide how to run a tracked tool in a new terminal tab: pure `planFor(env, command, toolName)` → `Plan{Argv, Fallback, Terminal}`, detection chain tmux → iTerm2 → Terminal.app → kitty → WezTerm → fallback; env-only, no subprocesses |
 | `internal/loader` | Tracker persistence (`meta.yaml`), status lifecycle (`active → trying → inactive`, legacy values migrated on read), the one-tag-per-tool invariant (a legacy multi-tag list is truncated to its first entry on read), GitHub ref parsing (`NormalizeRepo`, `ParseToolRef`) |
 | `internal/logx` | Session error journal: errors only, one lazily created file per session, imports only the stdlib-only `configdir` leaf. Package-level state — any package can log without threading a logger through |
@@ -74,7 +78,11 @@ The `model` package is split across files within a single package:
 |---|---|
 | `model.go` | The `Model` struct, message types, `New`/`Init`/`Update`, selection and filtering helpers (`selectMeta`, `setFocus`, `searchMatches`, `filteredMeta`, `indexOfMeta`, `setHelpContent`) |
 | `mode.go` | The `inputMode` enum and a handler per input mode |
-| `commands.go` | All `tea.Cmd` constructors (fetch commands, update streaming) and re-fetch predicates |
+| `commands.go` | Fetch commands, update streaming, local version probes and re-fetch predicates |
+| `onboarding.go`, `onboarding_render.go` | First-run setup, repeat discovery, source selection, manual matches and atomic import |
+| `toolbar.go` | Build label, theme selection and live previews |
+| `buttons.go` | Styled controls, keyboard shortcuts, mouse targets and activation on release |
+| `batch.go`, `batch_render.go` | Batch selection, preflight checks, command review, sequential execution, verification and the report overlay |
 | `render.go` | `View`, panel/card/status-bar/gauge/overlay renderers, mouse handling. The two list/card builders return their line index alongside the text: `buildCard` → clickable lines, `buildToolRows` → the tool-index ↔ screen-line maps. Carries the single-entry `changelogRenderCache` — the card is rebuilt on every spinner frame, so the release-notes conversion must not repeat |
 | `readme.go` | `renderReadme` — panel `[3]`'s pipeline: sanitize → preprocess → glamour, with a single-entry render cache; `chromaFormatterFor` maps the color profile onto chroma's formatter so a code fence's plate is not quantized away from the card's |
 | `readme_clean.go` | `cleanReadmeMarkdown(text, about)` — the pure README preprocessor. Fenced blocks and inline spans are segmented out first (code is never rewritten), then badges, hrefs, HTML and emoji are removed from what is left, and finally the leading H1 (plus a slogan under it that repeats `about`) is dropped as a title page the card already shows |
@@ -86,12 +94,21 @@ The `model` package is split across files within a single package:
 
 1. `loader.LoadMeta()` reads `~/.config/keepkit/meta.yaml` — the single source of
    tracked tools.
-2. `model.New(meta)` builds the model; `Init()` fires the async fetches — results
-   arrive as messages and are merged into the state.
+2. When `meta.yaml` is absent, `WithFirstRun` starts in `modeDiscover`.
+   `Init` runs local discovery first and defers regular startup until import
+   or skip. An empty file counts as an existing tracker.
+3. Regular startup fetches local and remote data asynchronously. Pressing
+   `d` opens discovery again, with tracked commands excluded. A scan is
+   cancellable. Results carry their owning setup session so a late reply
+   cannot change a newly opened review.
+4. Import stages the entire selection, calls `SaveMeta` once and replaces
+   the model only on success. Each discovered tool keeps a `discovery.Ref`.
+   Re-reading the manager record pins version checks and automatic update
+   planning to the selected package. A custom `update_cmd` keeps precedence.
 
 Each tool has five data sources, split so local detection never waits on the network:
 
-- **installed** — `fetchInstalledCmd`: a local subprocess (`--version`/`-V`, with brew-directory
+- **installed** — `fetchInstalledCmd`: manager metadata for imported tools, otherwise a local subprocess (`--version`/`-V`, with brew-directory
   and `cargo install --list` fallbacks that need no subprocess of the tool itself), always
   fired. It reports a version *and* whether the tool is present at all, so the card can tell
   "installed, version unknown" from "not installed";
@@ -191,9 +208,9 @@ no focus and fetches nothing (see the layout invariant below). Focus moves with 
 `1`/`2`/`3`, or a mouse click; everything goes through `setFocus(f)`, which repaints
 the tools list — the only viewport whose content depends on focus.
 
-All modal state is a single field `m.mode inputMode` (12 values: `modeNormal`, `modeSearch`,
+All modal state is a single field `m.mode inputMode` (15 values including `modeNormal`, `modeSearch`,
 `modeEditNote`, `modeEditTags`, `modeTrack`, `modeConfirmUntrack`, `modeRename`,
-`modeRunInput`, `modeConfirmUpdate`, `modeAPIStatus`, `modeTokenInput`, `modeHotkeys`). Exactly one mode is active at
+`modeRunInput`, `modeConfirmUpdate`, `modeAPIStatus`, `modeTokenInput`, `modeHotkeys`, `modeBatch`, `modeDiscover`, `modeTheme`). Exactly one mode is active at
 a time; `Update()` dispatches via `switch m.mode`, so keys that open other modes
 structurally cannot fire inside another mode's input.
 
@@ -234,21 +251,24 @@ Key invariants:
   than an underline. `status`, `tags` and `note` share one wrapped line under
   it, broken between whole cells — a cell carries ANSI, so a cut inside one would emit
   a broken escape into a viewport that re-emits its content verbatim.
-- **Colors are a value, not a package.** `ui.Theme` holds ten semantic roles;
-  `ui.NewStyles(theme)` is the only function allowed to turn one into a style, and the
-  model carries the result in `m.styles`, read through `m.sty()`. No file below
-  `internal/ui` carries a hex literal, and `ui.DefaultStyles()` exists only as the
-  fallback for a `Model{}` literal — a renderer that reached for it directly would keep
-  painting the default palette after a theme switch. There are exactly **two**
-  deliberate exceptions, both in `internal/ui` but outside `Theme`, and they are
-  exceptions for different reasons. `ui.LanguageColor` holds linguist's brand marks
-  rather than keepkit's meanings, so keepkit has no standing to restyle them.
-  `ui.HeadingColors`/`ui.ChromaColors` (readme_palette.go) are keepkit's *own*
-  invented shades for panel `[3]`'s heading ladder and code-fence accents — a
-  contained break of "a role names a meaning, not a shade", taken because a heading
-  *level* is not a meaning `Theme` has a word for and six levels cannot be six roles.
-  Neither follows a theme switch, so `[3]`'s headings and fence accents stay put while
-  its body, links, quotes and inline code repaint.
+- **Colors and previews.** `ui.Presets` defines the themes. `ui.NewStyles` maps
+  the selected semantic colors to the styles exposed through `m.sty()`. The toolbar
+  shares the Helpbar's rounded frame. Its height determines both the available
+  panel height and the screen coordinates used for mouse input.
+  Previewing a preset repaints the cached viewports and spinner. Escape restores the
+  previous theme. Only confirmation writes the name to the `theme` file next to
+  `meta.yaml`. `Preset.Paint` restores the canvas color after ANSI resets and
+  resets each row independently for the terminal's incremental renderer.
+  Language colors stay fixed. The default README uses KeepKit's heading and code
+  palettes. Other presets select named Chroma styles to avoid Glamour's
+  process-wide cache of the first custom style.
+- **Buttons open overlays.** Mouse and keyboard dispatch through
+  `Update`. The press and release must target the same button. `updates` and
+  GitHub API sit in the Helpbar. The theme button opens a dropdown directly
+  below it in the upper right. Dialogs and Brief show keyboard hints.
+  In direct agterm sessions `ui.ButtonFrame` draws rounded edges and the API
+  meter using Kitty graphics. The three-cell hotkey area stays filled. Hover
+  extends the fill across the label. Other terminals use bracketed keys.
 - **Card links are indexed, not parsed.** `buildCard()` returns the card text plus a
   `line → URL` map recorded while writing (line heights vary with wrapping), so a click
   on the title line (which carries the bare `owner/repo` beside the name, linked as the
@@ -267,30 +287,16 @@ Key invariants:
   coordinates, so the selection survives scrolling; the highlight is `ansi.Cut` plus
   reverse video applied per whole line, the strip-then-repaint rule that keeps a cut from
   landing inside an escape sequence.
-- **The status bar is global; each panel owns its footer.** A key belongs on the bar
-  exactly when it does the same thing in every focus, and six do: `t` track, `u`
-  untrack, `m` rename, `a` api, `?` keys, `q` quit (`globalHints`). `enter` and `/`
-  failed that test — `enter` runs a tool in `[1]`, installs a release in `[2]` and does
-  nothing in `[3]`; `/` filters the list in `[1]` and is bound nowhere else at all
-  — so both sit in `[1]`'s footer with `space` group, next to the panel where their
-  meaning is fixed. Everything else panel-local (the card's actions, `[3]`'s paging and
-  entry cursor) sits in that panel's footer for the same reason.
-  The bar lays those six out in **three zones**: keepkit's own name and version
-  (`appVersionCell`) pinned to the left edge, marked with the same ` ↑` as an outdated
-  tool row when a newer release is waiting; the hints centered on the bar; the API
-  quota gauge pinned to the right edge. The collapsed self-update cell rides with the
-  version, because it carries its action alone (`U update`) and the version cell is the
-  subject that names what is being updated. Under pressure the bar sheds in order of
-  how actionable a thing is: trailing hints, then the gauge, then the version, then the
-  self cell — and the leading hint is truncated rather than allowed to wrap.
-  A **rejected token** — read from `version.TokenRejected()` at paint time, never
-  cached on the model, so it cannot disagree with the source and mask the overlay
-  prints beside it — marks the gauge `api✕` (`Danger` `✕`, one cell under both
-  runewidth conditions) in every form, since that is where a degraded session is
-  announced for its whole life. The mark costs a column, so the gauge has a third,
-  narrowest form — `renderRateMarker`, the mark with no numbers — without which arming
-  the state at the 80-column baseline pushed the whole gauge off the bar and the
-  session that most needed announcing showed nothing.
+- **The Helpbar is global.** It centers `t` track, `u` untrack, `m` rename,
+  `?` keys and `q` quit between `updates` and GitHub API. The `updates` button
+  shares its pending count with the Tools title. A folded self-update
+  action gets priority over trailing hints. Each panel keeps its own shortcuts.
+  The header pairs the name with the running version (`appVersionCell`), adds
+  `↑` for a pending release and shows the palette beside the active theme.
+  The GitHub API button shows a proportional usage meter and used/limit.
+  When space is tight it drops the meter first, then the numbers.
+  `version.TokenRejected()` adds a danger-colored `✕` to the API label
+  even in the compact form (`renderRateMarker`).
   All three panels reserve the same `panelFooterRows` and keep the same `panelGutter` —
   one blank column between the frame and everything the panel draws, which in `[2]` and
   `[3]` is *all* content: `cardWidth()` and `helpWrapWidth()` are the single definitions
@@ -313,7 +319,7 @@ Key invariants:
   `m.helpW`, so the capture must sit above the width recompute or the re-wrap guard is
   always false and `[3]` keeps stale wrapping.
 - **A click's X picks the panel, `panelRow` decides whether it is on one at all.**
-  The outer margin, the borders and the status bars share the panels' columns; with a
+  The toolbar, the borders and the status bars share the panels' columns; with a
   scrolled viewport an unbounded row would map that chrome onto a list row or a card
   link. Both panels translate through the same helper.
 - **`setHelpContent()` is the single recompute point for the help panel.** Entry
