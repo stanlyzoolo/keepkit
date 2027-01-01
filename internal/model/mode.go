@@ -34,6 +34,7 @@ const (
 	modeTokenInput               // "e" inside the overlay: masked token entry
 	modeHotkeys                  // "?": static hotkeys-help overlay
 	modeBatch                    // "4": select, review and run tool updates
+	modeTheme // "T": preview and save a color theme
 )
 
 // apiOverlayVisible reports whether the API-status overlay is on screen —
@@ -46,7 +47,7 @@ func (m Model) apiOverlayVisible() bool {
 // layout. It is the single "modal on screen" predicate for View() and the
 // mouse gate, so a new overlay only has to extend this one helper.
 func (m Model) overlayVisible() bool {
-	return m.apiOverlayVisible() || m.mode == modeHotkeys || m.mode == modeBatch
+	return m.apiOverlayVisible() || m.mode == modeHotkeys || m.mode == modeBatch || m.mode == modeTheme
 }
 
 // updateHotkeys handles keys while the [?] hotkeys overlay is open: esc, q, or

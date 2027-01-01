@@ -249,7 +249,7 @@ func TestMouseBriefLinkClick(t *testing.T) {
 			t.Fatalf("setup: links = %v, want the repo and changelog lines", links)
 		}
 		for line, url := range links {
-			_, cmd := clickUpdate(m, briefX(m), line+2)
+			_, cmd := clickUpdate(m, briefX(m), line+panelContentY)
 			if cmd == nil {
 				t.Errorf("click on line %d (%s) dispatched no command", line, url)
 			}
@@ -264,7 +264,7 @@ func TestMouseBriefLinkClick(t *testing.T) {
 		if _, ok := links[2]; ok {
 			t.Fatalf("setup: line 2 unexpectedly linked")
 		}
-		updated, cmd := clickUpdate(m, briefX(m), 2+2)
+		updated, cmd := clickUpdate(m, briefX(m), 2+panelContentY)
 		if cmd != nil {
 			t.Errorf("click on an unlinked line dispatched a command")
 		}
@@ -291,16 +291,16 @@ func TestMouseBriefLinkClick(t *testing.T) {
 		}
 		// The same screen row now shows a different content line: clicking where
 		// the changelog heading was before the scroll must no longer open it.
-		if _, cmd := clickUpdate(m, briefX(m), logLine+2); cmd != nil {
+		if _, cmd := clickUpdate(m, briefX(m), logLine+panelContentY); cmd != nil {
 			t.Errorf("click ignored the scroll offset and still opened a link")
 		}
-		if _, cmd := clickUpdate(m, briefX(m), logLine-3+2); cmd == nil {
+		if _, cmd := clickUpdate(m, briefX(m), logLine-3+panelContentY); cmd == nil {
 			t.Errorf("click at the scrolled changelog row dispatched no command")
 		}
 	})
 
 	t.Run("clicks outside the viewport open nothing", func(t *testing.T) {
-		// X inside the brief column is not enough: the outer Margin(1,0) row,
+		// X inside the brief column is not enough: the toolbar,
 		// the panel borders and the status/hints bars share those columns. With
 		// a scrolled viewport an unbounded row would map onto a real link and
 		// launch the browser from a click on empty chrome.
@@ -313,10 +313,10 @@ func TestMouseBriefLinkClick(t *testing.T) {
 			name string
 			y    int
 		}{
-			{"top margin", 0},
-			{"panel top border", 1},
-			{"panel bottom border", 2 + m.briefViewport.Height},
-			{"status bar", 2 + m.briefViewport.Height + 1},
+			{"toolbar", 0},
+			{"panel top border", toolbarHeight},
+			{"panel bottom border", panelContentY + m.calcVpHeight()},
+			{"status bar border", m.height - 3},
 			{"below the terminal", m.height + 5},
 		}
 		for _, tt := range outside {
@@ -331,7 +331,7 @@ func TestMouseBriefLinkClick(t *testing.T) {
 		m.mode = modeEditNote
 		_, links := m.buildCard()
 		for line := range links {
-			if _, cmd := clickUpdate(m, briefX(m), line+2); cmd != nil {
+			if _, cmd := clickUpdate(m, briefX(m), line+panelContentY); cmd != nil {
 				t.Errorf("click on line %d opened a link while the note editor was open", line)
 			}
 		}

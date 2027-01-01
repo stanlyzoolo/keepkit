@@ -567,7 +567,7 @@ func TestRenderStatusBarFocusTools(t *testing.T) {
 	m := Model{width: 80, focus: focusTools}
 	got := m.renderStatusBar()
 
-	for _, want := range []string{"t track", "u untrack", "m rename", "a api", "? keys", "q quit"} {
+	for _, want := range []string{"t track", "u untrack", "m rename", "API", "? keys", "q quit"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("focusTools status bar = %q, missing %q", got, want)
 		}
@@ -589,7 +589,7 @@ func TestStatusBarIsGlobal(t *testing.T) {
 	for _, focus := range []int{focusTools, focusBrief, focusHelp} {
 		m := Model{width: 120, focus: focus}
 		got := m.renderStatusBar()
-		for _, want := range []string{"t track", "u untrack", "m rename", "a api", "? keys", "q quit"} {
+		for _, want := range []string{"t track", "u untrack", "m rename", "API", "? keys", "q quit"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("focus %d status bar = %q, missing %q", focus, got, want)
 			}
@@ -1214,80 +1214,33 @@ func TestInsetPanelTitle(t *testing.T) {
 	}
 }
 
-func TestRenderStatusBarGauge(t *testing.T) {
-	known := version.RateLimit{Known: true, Remaining: 15, Limit: 60} // used 45/60
-
-	t.Run("unknown renders no gauge", func(t *testing.T) {
-		m := Model{width: 120, focus: focusTools}
-		m.rate = version.RateLimit{Known: false, Remaining: 0, Limit: 60}
-		got := m.renderStatusBar()
-		if strings.Contains(got, "/60") {
-			t.Errorf("unknown rate status bar = %q, should carry no gauge", got)
-		}
-	})
-
-	t.Run("wide width shows the bar and the numbers", func(t *testing.T) {
-		m := Model{width: 135, focus: focusTools, rate: known}
-		got := m.renderStatusBar()
-		for _, want := range []string{"api ", "45/60", gaugeFillGlyph, gaugeTrackGlyph, "t track"} {
-			if !strings.Contains(got, want) {
-				t.Errorf("wide status bar = %q, missing %q", got, want)
+func TestHelpbarGauge(t *testing.T) {
+	known := version.RateLimit{Known: true, Remaining: 15, Limit: 60}
+	for _, tc := range []struct {
+		name    string
+		width   int
+		rate    version.RateLimit
+		numbers string
+		full    bool
+	}{
+		{"unknown", 120, version.RateLimit{}, "", false},
+		{"full", 135, known, "45/60", true},
+		{"compact", 70, known, "45/60", false},
+		{"fresh", 135, version.RateLimit{Known: true, Remaining: 4900, Limit: 5000}, "100/5000", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, focus := range []int{focusTools, focusBrief, focusHelp} {
+				m := Model{width: tc.width, focus: focus, rate: tc.rate}
+				bar := stripANSI(m.renderStatusBar())
+				if !strings.Contains(bar, "API") || !strings.Contains(bar, tc.numbers) || strings.Contains(bar, gaugeFillGlyph) != tc.full || lipgloss.Width(bar) != tc.width {
+					t.Errorf("wrong Helpbar gauge: %q", bar)
+				}
+				if strings.Contains(stripANSI(m.renderToolbar()), "API") {
+					t.Error("API repeated in header")
+				}
 			}
-		}
-	})
-
-	t.Run("medium width collapses to the numbers alone", func(t *testing.T) {
-		// Wide enough for the six global hints plus "api 45/60" (62 cells of
-		// inner), too narrow for the 12-cell bar that would make it 75.
-		m := Model{width: 70, focus: focusTools, rate: known}
-		got := m.renderStatusBar()
-		if strings.Contains(got, gaugeFillGlyph) {
-			t.Errorf("medium status bar unexpectedly full: %q", got)
-		}
-		for _, want := range []string{"api ", "45/60"} {
-			if !strings.Contains(got, want) {
-				t.Errorf("medium status bar = %q, missing %q", got, want)
-			}
-		}
-	})
-
-	// At rest the gauge is not on screen at all — it is a reminder, and the
-	// room it costs belongs to the hints until the quota is worth acting on.
-	// A fresh window still shows the gauge: it is the only visible sign that
-	// keepkit talks to an API at all, and of the L overlay behind it.
-	t.Run("a fresh window still shows the gauge", func(t *testing.T) {
-		m := Model{width: 135, focus: focusTools,
-			rate: version.RateLimit{Known: true, Remaining: 4900, Limit: 5000}}
-		if got := m.renderStatusBar(); !strings.Contains(got, "100/5000") {
-			t.Errorf("status bar = %q, want the gauge on an untouched quota", got)
-		}
-	})
-
-	t.Run("narrow width hides gauge but keeps hints", func(t *testing.T) {
-		// Below the 62 cells even the compact gauge needs beside the hints, the
-		// gauge goes and the whole global list stays: it is the actionable half.
-		m := Model{width: 60, focus: focusTools, rate: known}
-		got := m.renderStatusBar()
-		if strings.Contains(got, "45/60") {
-			t.Errorf("narrow status bar = %q, should carry no gauge", got)
-		}
-		for _, want := range []string{"t track", "m rename", "q quit"} {
-			if !strings.Contains(got, want) {
-				t.Errorf("narrow status bar = %q, missing hint %q", got, want)
-			}
-		}
-	})
-
-	t.Run("the gauge is right-aligned in every focus", func(t *testing.T) {
-		for _, focus := range []int{focusTools, focusBrief, focusHelp} {
-			m := Model{width: 160, focus: focus, rate: known}
-			got := stripANSI(m.renderStatusBar())
-			if !strings.Contains(got, "45/60") {
-				t.Errorf("focus %d status bar = %q, missing the gauge", focus, got)
-			}
-		}
-	})
-
+		})
+	}
 	t.Run("input and modal modes suppress the gauge", func(t *testing.T) {
 		for _, m := range []Model{
 			{width: 120, mode: modeTrack, trackInput: textinput.New(), rate: known},
@@ -1304,50 +1257,15 @@ func TestRenderStatusBarGauge(t *testing.T) {
 	})
 }
 
-// TestRenderHintsBarAlignment pins the bar's three zones: keepkit's identity on
-// the left edge, the hint cells centered on the bar, the API gauge on the right
-// edge. Centering is measured against the whole bar rather than against the
-// leftover band between the two edges — the block has to read as centered on
-// screen, and the edges are rarely the same width.
-func TestRenderHintsBarAlignment(t *testing.T) {
-	known := version.RateLimit{Known: true, Remaining: 15, Limit: 60} // used 45/60
-	m := Model{width: 120, rate: known, appVersion: "v0.1.0"}
-	hints := []string{"abc"}
-
-	// A plain (border-less) style isolates the laid-out content; the layout
-	// inside renderHintsBar uses m.width-2 regardless of the style passed.
-	out := m.renderHintsBar(lipgloss.NewStyle(), hints)
-	plain := ansiCSI.ReplaceAllString(out, "")
-	inner := m.width - 2
-
-	// Fills exactly to the right edge — the gauge is pinned to the corner.
-	if w := lipgloss.Width(out); w != inner {
-		t.Errorf("laid-out width = %d, want inner %d (gauge not right-aligned)", w, inner)
-	}
-	if !strings.HasPrefix(plain, "keepkit v0.1.0") {
-		t.Errorf("hints bar = %q, want the version cell on the left edge", plain)
-	}
-	if !strings.HasSuffix(plain, "45/60") {
-		t.Errorf("hints bar = %q, gauge not at the right end", plain)
-	}
-
-	// The hint block is centered: its midpoint lands on the bar's midpoint,
-	// within the one cell odd slack can cost.
-	start := strings.Index(plain, "abc")
-	if start < 0 {
-		t.Fatalf("hints bar = %q, missing the hint cell", plain)
-	}
-	mid, want := start+len("abc")/2, inner/2
-	if mid < want-1 || mid > want+1 {
-		t.Errorf("hint block midpoint = %d, want %d±1 (centered on the bar): %q", mid, want, plain)
-	}
-
-	// With no room to center, the block is pushed right up against the left
-	// edge rather than overlapping it.
-	narrow := Model{width: 34, rate: known, appVersion: "v0.1.0"}
-	tight := ansiCSI.ReplaceAllString(narrow.renderHintsBar(lipgloss.NewStyle(), hints), "")
-	if !strings.HasPrefix(tight, "keepkit v0.1.0  abc") {
-		t.Errorf("narrow hints bar = %q, want the hints clamped beside the version cell", tight)
+// Global hints remain centered between the two edge buttons.
+func TestHelpbarAlignment(t *testing.T) {
+	for _, width := range []int{80, 120, 147} {
+		m := Model{width: width, height: 24}
+		row := strings.Split(stripANSI(m.renderStatusBar()), "\n")[1]
+		before, _, ok := strings.Cut(row, stripANSI(strings.Join(m.globalHints(), hintSep)))
+		if !ok || !strings.Contains(before, "updates") || !strings.HasSuffix(row, "GitHub API  │") || lipgloss.Width(row) != width || lipgloss.Width(before) != (width-lipgloss.Width(strings.Join(m.globalHints(), hintSep)))/2 {
+			t.Errorf("%d: %s", width, row)
+		}
 	}
 }
 
@@ -1580,7 +1498,7 @@ func TestUpdateUntrackConfirm(t *testing.T) {
 
 func TestGaugeFilled(t *testing.T) {
 	// Fixed width independent of the limit: 25% used fills the same at 60 and 5000.
-	if a, b := gaugeFilled(15, 60), gaugeFilled(1250, 5000); a != b {
+	if a, b := gaugeFilled(15, 60, gaugeCells), gaugeFilled(1250, 5000, gaugeCells); a != b {
 		t.Errorf("25%% fill differs by limit: 60→%d, 5000→%d", a, b)
 	}
 	tests := []struct {
@@ -1598,7 +1516,7 @@ func TestGaugeFilled(t *testing.T) {
 		{4999, 5000, gaugeCells - 1}, // …however close the ratio rounds to it
 	}
 	for _, tt := range tests {
-		if got := gaugeFilled(tt.used, tt.limit); got != tt.want {
+		if got := gaugeFilled(tt.used, tt.limit, gaugeCells); got != tt.want {
 			t.Errorf("gaugeFilled(%d,%d) = %d, want %d", tt.used, tt.limit, got, tt.want)
 		}
 	}
@@ -1607,8 +1525,8 @@ func TestGaugeFilled(t *testing.T) {
 func TestRenderRateGauge(t *testing.T) {
 	t.Run("full form shows the label, the bar and used/limit", func(t *testing.T) {
 		m := Model{rate: version.RateLimit{Known: true, Remaining: 15, Limit: 60}}
-		got := m.renderRateGauge(false)
-		for _, want := range []string{"api ", "45/60", gaugeFillGlyph, gaugeTrackGlyph} {
+		got := m.renderRateGauge(gaugeCells)
+		for _, want := range []string{"API ", "45/60", gaugeFillGlyph, gaugeTrackGlyph} {
 			if !strings.Contains(got, want) {
 				t.Errorf("full gauge = %q, missing %q", got, want)
 			}
@@ -1621,9 +1539,9 @@ func TestRenderRateGauge(t *testing.T) {
 
 	t.Run("compact form drops the bar, keeps the numbers", func(t *testing.T) {
 		m := Model{rate: version.RateLimit{Known: true, Remaining: 15, Limit: 60}}
-		full := m.renderRateGauge(false)
-		compact := m.renderRateGauge(true)
-		if !strings.Contains(compact, "api ") || !strings.Contains(compact, "45/60") {
+		full := m.renderRateGauge(gaugeCells)
+		compact := m.renderRateGauge(0)
+		if !strings.Contains(compact, "API ") || !strings.Contains(compact, "45/60") {
 			t.Errorf("compact gauge = %q, missing parts", compact)
 		}
 		if strings.Contains(compact, gaugeFillGlyph) {
@@ -1636,7 +1554,7 @@ func TestRenderRateGauge(t *testing.T) {
 
 	t.Run("exhausted shows 60/60 with a full bar", func(t *testing.T) {
 		m := Model{rate: version.RateLimit{Known: true, Remaining: 0, Limit: 60}}
-		got := m.renderRateGauge(false)
+		got := m.renderRateGauge(gaugeCells)
 		if !strings.Contains(got, "60/60") {
 			t.Errorf("exhausted gauge = %q, want 60/60", got)
 		}
@@ -1650,7 +1568,7 @@ func TestRenderRateGauge(t *testing.T) {
 		// 30/60 → exactly half the bar; glyphs survive ANSI stripping, so the
 		// bar stays visible on degraded color profiles.
 		m := Model{rate: version.RateLimit{Known: true, Remaining: 30, Limit: 60}}
-		plain := ansiCSI.ReplaceAllString(m.renderRateGauge(false), "")
+		plain := ansiCSI.ReplaceAllString(m.renderRateGauge(gaugeCells), "")
 		want := strings.Repeat(gaugeFillGlyph, gaugeCells/2) + strings.Repeat(gaugeTrackGlyph, gaugeCells/2)
 		if !strings.Contains(plain, want) {
 			t.Errorf("half-used gauge = %q, want bar %q", plain, want)
@@ -1659,7 +1577,7 @@ func TestRenderRateGauge(t *testing.T) {
 
 	t.Run("unknown snapshot renders nothing", func(t *testing.T) {
 		m := Model{rate: version.RateLimit{Known: false, Remaining: 0, Limit: 60}}
-		if got := m.renderRateGauge(false); got != "" {
+		if got := m.renderRateGauge(gaugeCells); got != "" {
 			t.Errorf("unknown gauge = %q, want empty", got)
 		}
 	})
@@ -1672,15 +1590,15 @@ func TestRenderRateGauge(t *testing.T) {
 func TestRenderRateGaugeMarksARejectedToken(t *testing.T) {
 	rate := version.RateLimit{Known: true, Remaining: 15, Limit: 60}
 
-	for _, compact := range []bool{false, true} {
+	for _, cells := range []int{gaugeCells, 0} {
 		name := "full"
-		if compact {
+		if cells == 0 {
 			name = "compact"
 		}
 		t.Run(name+" form marks a rejection", func(t *testing.T) {
 			defer armRejectedToken(t)()
-			got := stripANSI(Model{rate: rate}.renderRateGauge(compact))
-			if !strings.HasPrefix(got, "api"+rejectedTokenGlyph+" ") {
+			got := stripANSI(Model{rate: rate}.renderRateGauge(cells))
+			if !strings.HasPrefix(got, "API"+rejectedTokenGlyph+" ") {
 				t.Errorf("%s gauge = %q, want the label to lead with api%s", name, got, rejectedTokenGlyph)
 			}
 			if !strings.Contains(got, "45/60") {
@@ -1689,7 +1607,7 @@ func TestRenderRateGaugeMarksARejectedToken(t *testing.T) {
 		})
 
 		t.Run(name+" form is unmarked when healthy", func(t *testing.T) {
-			got := stripANSI(Model{rate: rate}.renderRateGauge(compact))
+			got := stripANSI(Model{rate: rate}.renderRateGauge(cells))
 			if strings.Contains(got, rejectedTokenGlyph) {
 				t.Errorf("%s gauge = %q, want no mark without a rejection", name, got)
 			}
@@ -1699,7 +1617,7 @@ func TestRenderRateGaugeMarksARejectedToken(t *testing.T) {
 	t.Run("the mark is styled Danger, not dim like the rest", func(t *testing.T) {
 		forceColorProfile(t)
 		defer armRejectedToken(t)()
-		got := Model{rate: rate, styles: ui.NewStyles(ui.Default)}.renderRateGauge(true)
+		got := Model{rate: rate, styles: ui.NewStyles(ui.Default)}.renderRateGauge(0)
 		danger := ui.NewStyles(ui.Default).Danger.Render(rejectedTokenGlyph)
 		if !strings.Contains(got, danger) {
 			t.Errorf("gauge = %q, want the mark rendered through Danger (%q)", got, danger)
@@ -1725,9 +1643,9 @@ func TestRenderRateGaugeMarksARejectedToken(t *testing.T) {
 		}
 		// And the gauge really spends that one cell, rather than the mark being
 		// width-stable but rendered somewhere the bar does not measure.
-		plain := lipgloss.Width(Model{rate: rate}.renderRateGauge(true))
+		plain := lipgloss.Width(Model{rate: rate}.renderRateGauge(0))
 		restore := armRejectedToken(t)
-		marked := lipgloss.Width(Model{rate: rate}.renderRateGauge(true))
+		marked := lipgloss.Width(Model{rate: rate}.renderRateGauge(0))
 		restore()
 		if marked-plain != 1 {
 			t.Errorf("marker costs %d cells, want 1", marked-plain)
@@ -1759,7 +1677,7 @@ func TestRenderRateMarkerIsTheLastFormStanding(t *testing.T) {
 	t.Run("it is narrower than the compact form", func(t *testing.T) {
 		defer armRejectedToken(t)()
 		m := Model{rate: rate}
-		if lipgloss.Width(m.renderRateMarker()) >= lipgloss.Width(m.renderRateGauge(true)) {
+		if lipgloss.Width(m.renderRateMarker()) >= lipgloss.Width(m.renderRateGauge(0)) {
 			t.Error("the marker-only form must be the narrowest, or it would never be reached")
 		}
 	})
@@ -1771,7 +1689,7 @@ func TestRenderRateMarkerIsTheLastFormStanding(t *testing.T) {
 		m.rate = rate
 		defer armRejectedToken(t)()
 		bar := stripANSI(m.renderStatusBar())
-		if !strings.Contains(bar, "api"+rejectedTokenGlyph) {
+		if !strings.Contains(bar, "API"+rejectedTokenGlyph) {
 			t.Errorf("status bar at 80 cols dropped the rejection mark:\n%s", bar)
 		}
 	})
@@ -1808,16 +1726,16 @@ func TestGaugeVisible(t *testing.T) {
 func TestGaugeFillTurnsDangerous(t *testing.T) {
 	forceColorProfile(t)
 	danger := themeSeq(ui.Default.Danger)
-	calm := Model{rate: version.RateLimit{Known: true, Limit: 5000, Remaining: 2000}}.renderRateGauge(false)
+	calm := Model{rate: version.RateLimit{Known: true, Limit: 5000, Remaining: 2000}}.renderRateGauge(gaugeCells)
 	if strings.Contains(calm, danger) {
 		t.Errorf("gauge at 2000/5000 left = %q, want the calm fill", stripANSI(calm))
 	}
-	spent := Model{rate: version.RateLimit{Known: true, Limit: 5000, Remaining: 50}}.renderRateGauge(false)
+	spent := Model{rate: version.RateLimit{Known: true, Limit: 5000, Remaining: 50}}.renderRateGauge(gaugeCells)
 	if !strings.Contains(spent, danger) {
 		t.Errorf("gauge at 50/5000 left = %q, want the danger fill", stripANSI(spent))
 	}
 	// The same absolute number is most of a token-less window, not an alarm.
-	tokenless := Model{rate: version.RateLimit{Known: true, Limit: 60, Remaining: 50}}.renderRateGauge(false)
+	tokenless := Model{rate: version.RateLimit{Known: true, Limit: 60, Remaining: 50}}.renderRateGauge(gaugeCells)
 	if strings.Contains(tokenless, danger) {
 		t.Errorf("gauge at 50/60 left = %q, want the calm fill", stripANSI(tokenless))
 	}
@@ -4551,7 +4469,7 @@ func TestHotkeysHintInFocusBars(t *testing.T) {
 		m = updated.(Model)
 		m.focus = focus
 		bar := m.renderStatusBar()
-		if !strings.Contains(bar, "? keys") || !strings.Contains(bar, "keys") {
+		if !strings.Contains(bar, "?") || !strings.Contains(bar, "? keys") {
 			t.Errorf("focus %d bar missing [?] keys hint: %q", focus, bar)
 		}
 	}
@@ -4769,8 +4687,8 @@ func maxLineWidth(s string) int {
 // border off the alt screen). renderHintsBar drops trailing hint cells to get
 // there; only the presence of a wrap is a bug.
 // The self-update cases additionally seed a known rate snapshot: without one the
-// gauge is not drawn at all and the right group's geometry — where the banner's
-// compact cell competes with it for the corner — would go unchecked.
+// gauge is not drawn at all and its competition with the folded action
+// for horizontal space would go unchecked.
 func TestStatusBarNeverWraps(t *testing.T) {
 	cases := []struct {
 		name      string

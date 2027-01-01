@@ -48,13 +48,12 @@ func wheelDown(x, y int) tea.MouseMsg {
 	return tea.MouseMsg{X: x, Y: y, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress}
 }
 
-// toolRowY maps a list index to the screen row handleMouse expects
-// (row 0 = top margin, row 1 = border, row 2 = first list row).
+// toolRowY maps a list index to the screen row handleMouse expects.
 func toolRowY(m Model, idx int) int {
 	// +1 for the blank row the list opens with: a tool's screen line is its
 	// index one row down (buildToolRows' line map says so, and this mirrors it
 	// for the flat lists these tests build).
-	return 2 + 1 + idx - m.toolsViewport.YOffset
+	return panelContentY + 1 + idx - m.toolsViewport.YOffset
 }
 
 // forceColor pins the color profile for one test: renderLeftContent's
@@ -192,7 +191,7 @@ func TestMouseWheelScrollsInSearch(t *testing.T) {
 	m := newMouseTestModel(t, 80, 10, names...)
 	m.mode = modeSearch
 
-	updated, _ := m.Update(wheelDown(1, 3))
+	updated, _ := m.Update(wheelDown(1, panelContentY+1))
 	nm := updated.(Model)
 	if nm.toolsViewport.YOffset == 0 {
 		t.Error("wheel in modeSearch did not scroll the tools viewport")
@@ -216,7 +215,7 @@ func TestMouseNoOpUnderOverlay(t *testing.T) {
 			wantFocus := m.focus
 
 			for _, msg := range []tea.MouseMsg{
-				wheelDown(1, 3),
+				wheelDown(1, panelContentY+1),
 				leftClick(1, toolRowY(m, 1)),
 				leftClick(m.toolsW+3, 5),
 			} {
@@ -318,9 +317,9 @@ func TestMouseClickHonorsYOffset(t *testing.T) {
 	m := newMouseTestModel(t, 80, 10, names...)
 	m.toolsViewport.YOffset = 5
 
-	// Screen row 2 is the first visible list row = screen line YOffset, which
+	// The first visible list row is at YOffset, which
 	// with the blank row the list opens with is the tool one index below it.
-	updated, _ := m.Update(leftClick(1, 2))
+	updated, _ := m.Update(leftClick(1, panelContentY))
 	nm := updated.(Model)
 	if nm.metaSelected != 4 {
 		t.Errorf("metaSelected = %d, want 4 (YOffset honored)", nm.metaSelected)

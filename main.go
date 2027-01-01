@@ -135,9 +135,9 @@ func runTUI() {
 		ver, runtime.GOOS, runtime.GOARCH, len(meta), verpkg.TokenSource()))
 
 	p := tea.NewProgram(
-		newRootModel(meta, ver),
+		newRootModel(meta, ver).WithRoundedButtons(os.Getenv("TERM_PROGRAM") == "agterm" && os.Getenv("TMUX") == "" && os.Getenv("STY") == ""),
 		tea.WithAltScreen(),
-		tea.WithMouseCellMotion(),
+		tea.WithMouseAllMotion(),
 	)
 	final, err := p.Run()
 	if err != nil {

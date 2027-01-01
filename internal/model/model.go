@@ -164,12 +164,12 @@ const selfToolName = "keepkit"
 //
 //	selfNone         no newer release known — no banner at all
 //	selfOffered      full banner: "keepkit <v> available — [U] update  [X] dismiss"
-//	selfDismissed    folded to a compact "[U] update" cell beside the version
+//	selfDismissed    folded to a compact "[U] update keepkit" cell
 //	selfUpdated      full banner: "keepkit updated — [U] restart  [X] later"
-//	selfUpdatedLater folded to a compact "[U] restart" cell
+//	selfUpdatedLater folded to a compact "[U] restart keepkit" cell
 //
 // Six sites switch on it — [U] (selfUpdateKey), [X], selfBannerCells,
-// selfCompactCell, selfUpdateAvailable (the ↑ on the status bar's version cell)
+// selfCompactCell, selfUpdateAvailable (the ↑ on the toolbar's version cell)
 // and the [?] Self group — and .golangci.yml carries no exhaustiveness linter,
 // so a seventh member would compile while silently missing some of them. Every
 // one of those switches therefore enumerates the whole enum and ends in a
@@ -263,6 +263,7 @@ type updateOutcome struct {
 }
 
 type Model struct {
+	roundedButtons      bool
 	tools               []loader.Tool
 	versions            map[string]VersionInfo
 	repoStatus          map[string]string
@@ -493,7 +494,15 @@ type Model struct {
 	// model a different ui.Styles re-colors the entire UI, and nothing else has
 	// to know. A pointer because renderers are value receivers and a frame
 	// reads it dozens of times.
-	styles *ui.Styles
+	styles                    *ui.Styles
+	themeIndex, previousTheme int
+	hovered, pressed          string
+}
+
+// WithRoundedButtons enables cell-sized graphics on terminals with Kitty graphics support.
+func (m Model) WithRoundedButtons(enabled bool) Model {
+	m.roundedButtons = enabled
+	return m
 }
 
 // sty returns the model's styles, falling back to the default theme when it has
@@ -540,7 +549,8 @@ func New(meta []loader.ToolMeta) Model {
 	tki.EchoMode = textinput.EchoPassword
 	tki.EchoCharacter = '•'
 
-	styles := ui.NewStyles(ui.Default)
+	themeIndex := ui.PresetIndex(loader.LoadTheme())
+	styles := ui.NewStyles(ui.Presets[themeIndex].Theme)
 
 	sp := spinner.New()
 	sp.Spinner = spinner.MiniDot
@@ -548,6 +558,7 @@ func New(meta []loader.ToolMeta) Model {
 
 	m := Model{
 		styles:          styles,
+		themeIndex:      themeIndex,
 		tools:           loader.ToolsFromMeta(meta),
 		versions:        make(map[string]VersionInfo),
 		repoStatus:      make(map[string]string),
@@ -1000,7 +1011,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case tea.MouseMsg:
-		return m.handleMouse(msg)
+		next, cmd, handled := m.buttonMouse(msg)
+		if handled {
+			return next, cmd
+		}
+		return next.handleMouse(msg)
 
 	case installedMsg:
 		// A refresh begun before the command must not overwrite its result.
@@ -1463,12 +1478,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.WindowSizeMsg:
+		m.hovered, m.pressed = "", ""
 		m.width = msg.Width
 		m.height = msg.Height
 		m.applyLayout()
 		return m, nil
 
 	case tea.KeyMsg:
+		m.hovered, m.pressed = "", ""
 		m.statusMsg = ""
 		// Any keystroke abandons an in-flight mouse drag: a release is not
 		// always delivered (the button can be let go over another window), and a
@@ -1498,6 +1515,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return flushPendingLaunch(m.updateConfirmUpdate(msg))
 		case modeAPIStatus, modeTokenInput:
 			return flushPendingLaunch(m.updateAPIStatus(msg))
+		case modeTheme:
+			cmd = m.themeKey(msg.String())
+			return flushPendingLaunch(m, cmd)
 		case modeBatch:
 			cmd = m.batchKey(msg.String())
 			return flushPendingLaunch(m, cmd)
@@ -1938,6 +1958,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "4":
 			cmd = m.openUpdates()
 			return m, cmd
+		case "T":
+			m.openThemes()
+			return m, nil
 
 		case "a":
 			// Open the API-status overlay and refresh the rate numbers on demand
@@ -2456,7 +2479,7 @@ func (m *Model) setHelpContent() {
 			// j/k are plain scroll and colorizeHelp/parseHelpEntries never touch
 			// the ANSI output glamour produces.
 			if data, has := m.readmeData[mt.Name]; has && data.content != "" {
-				m.helpBase = m.readmeRender.render(mt.Name, data.content, m.helpWrapWidth(), m.darkBG, m.sty().Theme, m.repoCards[mt.Name].About)
+				m.helpBase = m.readmeRender.render(mt.Name, data.content, m.helpWrapWidth(), m.themeIsDark(), m.sty().Theme, m.repoCards[mt.Name].About)
 			}
 		case m.helpLoadingFor != mt.Name:
 			if raw := m.rawHelpText(); raw != "" {

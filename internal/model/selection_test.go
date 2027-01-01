@@ -25,21 +25,20 @@ func TestMouseXToColumn(t *testing.T) {
 		t.Errorf("brief content width = %d, want briefW-1 = %d", width, m.briefW-1)
 	}
 
-	// Y=2 is the first content row (margin=0, border=1).
-	if pos, ok := m.mouseSelPos(focusBrief, start, 2); !ok || pos != (selPos{0, 0}) {
-		t.Errorf("mouseSelPos(briefStart, 2) = %+v/%v, want line 0 col 0", pos, ok)
+	if pos, ok := m.mouseSelPos(focusBrief, start, panelContentY); !ok || pos != (selPos{0, 0}) {
+		t.Errorf("mouseSelPos(briefStart, firstRow) = %+v/%v, want line 0 col 0", pos, ok)
 	}
-	if pos, ok := m.mouseSelPos(focusBrief, start+3, 2); !ok || pos.col != 3 {
-		t.Errorf("mouseSelPos(briefStart+3, 2) col = %d, want 3", pos.col)
+	if pos, ok := m.mouseSelPos(focusBrief, start+3, panelContentY); !ok || pos.col != 3 {
+		t.Errorf("mouseSelPos(briefStart+3, firstRow) col = %d, want 3", pos.col)
 	}
 	// A click on the scrollbar column clamps to the content width.
-	if pos, _ := m.mouseSelPos(focusBrief, start+width+1, 2); pos.col != width {
+	if pos, _ := m.mouseSelPos(focusBrief, start+width+1, panelContentY); pos.col != width {
 		t.Errorf("mouseSelPos(scrollbar) col = %d, want clamped to %d", pos.col, width)
 	}
 
 	m.briefViewport.SetContent(strings.Repeat("line\n", 40))
 	m.briefViewport.SetYOffset(2)
-	if pos, _ := m.mouseSelPos(focusBrief, start, 2); pos.line != 2 {
+	if pos, _ := m.mouseSelPos(focusBrief, start, panelContentY); pos.line != 2 {
 		t.Errorf("mouseSelPos with YOffset=2 line = %d, want 2", pos.line)
 	}
 }
@@ -62,9 +61,9 @@ func TestDragSelectionCopiesOnRelease(t *testing.T) {
 	want := stripANSI(lines[1]) // the title line, line 1 (line 0 is the blank top row)
 
 	start, _, _ := m.panelContentStartX(focusBrief)
-	press := tea.MouseMsg{X: start, Y: 1 + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
-	motion := tea.MouseMsg{X: start + 10, Y: 1 + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion}
-	release := tea.MouseMsg{X: start + 10, Y: 1 + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease}
+	press := tea.MouseMsg{X: start, Y: 1 + panelContentY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+	motion := tea.MouseMsg{X: start + 10, Y: 1 + panelContentY, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion}
+	release := tea.MouseMsg{X: start + 10, Y: 1 + panelContentY, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease}
 
 	updated, _ := m.Update(press)
 	nm := updated.(Model)
@@ -115,9 +114,9 @@ func TestDragStartingOnLinkDoesNotOpen(t *testing.T) {
 	}
 
 	start, _, _ := m.panelContentStartX(focusBrief)
-	press := tea.MouseMsg{X: start, Y: repoLine + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
-	motion := tea.MouseMsg{X: start + 6, Y: repoLine + 1 + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion}
-	release := tea.MouseMsg{X: start + 6, Y: repoLine + 1 + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease}
+	press := tea.MouseMsg{X: start, Y: repoLine + panelContentY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+	motion := tea.MouseMsg{X: start + 6, Y: repoLine + 1 + panelContentY, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion}
+	release := tea.MouseMsg{X: start + 6, Y: repoLine + 1 + panelContentY, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease}
 
 	updated, _ := m.Update(press)
 	updated, _ = updated.(Model).Update(motion)
@@ -141,8 +140,8 @@ func TestEmptyClickNoCopy(t *testing.T) {
 	m := newMouseTestModel(t, 120, 24, "gh")
 	start, _, _ := m.panelContentStartX(focusBrief)
 
-	updated, _ := m.Update(leftClick(start, 2+2))
-	updated, cmd := updated.(Model).Update(leftRelease(start, 2+2))
+	updated, _ := m.Update(leftClick(start, 2+panelContentY))
+	updated, cmd := updated.(Model).Update(leftRelease(start, 2+panelContentY))
 	if cmd != nil {
 		t.Errorf("empty click returned a command %#v", cmd)
 	}
@@ -166,10 +165,10 @@ func TestDragReleaseOutsidePanelFinalizes(t *testing.T) {
 
 	m := newMouseTestModel(t, 120, 24, "gh")
 	start, _, _ := m.panelContentStartX(focusBrief)
-	press := tea.MouseMsg{X: start, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
-	motion := tea.MouseMsg{X: start + 6, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion}
+	press := tea.MouseMsg{X: start, Y: panelContentY + 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+	motion := tea.MouseMsg{X: start + 6, Y: panelContentY + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion}
 	// Released over the tools panel (X=1), well outside the brief content.
-	release := tea.MouseMsg{X: 1, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease}
+	release := tea.MouseMsg{X: 1, Y: panelContentY + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease}
 
 	updated, _ := m.Update(press)
 	updated, _ = updated.(Model).Update(motion)
@@ -198,9 +197,9 @@ func TestSelectionDisabledUnderOverlayAndNonNormal(t *testing.T) {
 		m := newMouseTestModel(t, 120, 24, "gh")
 		m.mode = mode
 		start, _, _ := m.panelContentStartX(focusBrief)
-		press := tea.MouseMsg{X: start, Y: 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
-		motion := tea.MouseMsg{X: start + 5, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion}
-		release := tea.MouseMsg{X: start + 5, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease}
+		press := tea.MouseMsg{X: start, Y: panelContentY + 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+		motion := tea.MouseMsg{X: start + 5, Y: panelContentY + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion}
+		release := tea.MouseMsg{X: start + 5, Y: panelContentY + 2, Button: tea.MouseButtonLeft, Action: tea.MouseActionRelease}
 
 		updated, _ := m.Update(press)
 		updated, _ = updated.(Model).Update(motion)

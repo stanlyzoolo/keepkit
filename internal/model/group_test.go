@@ -520,16 +520,15 @@ func TestMouseClickGroupedList(t *testing.T) {
 	m.groupByTag = true
 	m.setToolsContent()
 
-	// Screen line 6 is git's row (see TestBuildToolRowsMapsGrouped), +2 for the
-	// top margin and the panel border.
-	updated, _ := m.Update(leftClick(1, 6+2))
+	// List line 6 is git's row (see TestBuildToolRowsMapsGrouped).
+	updated, _ := m.Update(leftClick(1, 6+panelContentY))
 	nm := updated.(Model)
 	if sel, _ := nm.selectedMeta(); sel.Name != "git" {
 		t.Errorf("click on git's row selected %q, want git", sel.Name)
 	}
 
-	// Screen line 5 is the scm divider header.
-	updated, _ = nm.Update(leftClick(1, 5+2))
+	// List line 5 is the scm divider header.
+	updated, _ = nm.Update(leftClick(1, 5+panelContentY))
 	after := updated.(Model)
 	if sel, _ := after.selectedMeta(); sel.Name != "git" {
 		t.Errorf("click on a header moved the selection to %q, want it left on git", sel.Name)
@@ -540,7 +539,7 @@ func TestMouseClickGroupedList(t *testing.T) {
 }
 
 // TestMouseClickOutsideToolsViewport: the same chrome guard as the brief panel
-// — a click on the top margin or the border must not select a row through a
+// — a click on the toolbar or the border must not select a row through a
 // scrolled viewport.
 func TestMouseClickOutsideToolsViewport(t *testing.T) {
 	m := pagingModel(t)
@@ -550,7 +549,7 @@ func TestMouseClickOutsideToolsViewport(t *testing.T) {
 	}
 	before, _ := end.selectedMeta()
 
-	for _, y := range []int{0, 1, 2 + end.toolsViewport.Height} {
+	for _, y := range []int{0, toolbarHeight, panelContentY + end.toolsViewport.Height} {
 		after := mustModel(end.Update(leftClick(1, y)))
 		if sel, _ := after.selectedMeta(); sel.Name != before.Name {
 			t.Errorf("click at y=%d moved the selection %q → %q", y, before.Name, sel.Name)
