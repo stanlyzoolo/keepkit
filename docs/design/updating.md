@@ -23,6 +23,10 @@ directory, then rereads the package and command. A symlink to the same
 directory is fine. A redirected symlink, an unavailable manager root, a
 missing command or a changed version stops that update. Go and Cargo also
 receive the verified destination through `GOBIN` and `CARGO_INSTALL_ROOT`.
+Cargo imports store only the source category. Automatic plans require a
+recognized crates.io index and pass `--registry crates-io`. The launch check
+rejects changes to the reviewed category, including for legacy entries that
+first acquire a source during planning.
 Explicit `update_cmd` entries keep control of their own destinations.
 
 Each ordinary local version probe captures the tool's update counter when

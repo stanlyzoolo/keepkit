@@ -142,6 +142,10 @@ without starting the tools. Nothing is installed or upgraded during import.
 
 After import, KeepKit checks GitHub for tools with a linked repository.
 Tools without a known repository still show their local version when available.
+KeepKit can automatically update imported Cargo tools from crates.io. For
+Git, local paths and other registries, set an explicit `update_cmd` to
+preserve the original source.
+
 Large imports can use up the [GitHub quota](#github-api-and-token).
 
 Press `d` from the main screen to discover more tools later. Review skips

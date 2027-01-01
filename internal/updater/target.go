@@ -57,7 +57,10 @@ func importedPlan(ref discovery.Ref) (Plan, error) {
 	case "brew":
 		argv = []string{"brew", "upgrade", it.Package}
 	case "cargo":
-		argv = []string{"cargo", "install", it.Package}
+		if it.CargoSource != "crates.io" {
+			return Plan{}, errors.New("unverified Cargo source · set update_cmd")
+		}
+		argv = []string{"cargo", "install", "--registry", "crates-io", it.Package}
 	case "go":
 		argv = []string{"go", "install", it.Package + "@latest"}
 	case "npm":
@@ -66,7 +69,7 @@ func importedPlan(ref discovery.Ref) (Plan, error) {
 		return Plan{}, ErrUnknownManager
 	}
 	plan := autoPlan(it.Manager, argv)
-	plan.target = &updateTarget{ref: ref, version: it.Version, root: root}
+	plan.target = &updateTarget{ref: it.Ref, version: it.Version, root: root}
 	return plan, nil
 }
 

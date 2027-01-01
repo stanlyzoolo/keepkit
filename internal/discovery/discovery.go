@@ -23,10 +23,11 @@ import (
 // Ref identifies one installation even when PATH or the display name changes.
 // Root is the Cellar, Cargo install root, Go bin directory or global node_modules.
 type Ref struct {
-	Manager string `yaml:"manager"`
-	Root    string `yaml:"root"`
-	Package string `yaml:"package"`
-	Command string `yaml:"command"`
+	Manager     string `yaml:"manager"`
+	Root        string `yaml:"root"`
+	Package     string `yaml:"package"`
+	Command     string `yaml:"command"`
+	CargoSource string `yaml:"cargo_source,omitempty"`
 }
 
 type Item struct {
@@ -262,7 +263,14 @@ func (r Ref) Current() (Item, bool) {
 	case "cargo":
 		items, _ := cargoItems(r.Root)
 		for _, i := range items {
-			if i.Ref == r {
+			// Older trackers have no source. Resolve it from the live install
+			// and return the full identity for review and launch checks.
+			candidate := r
+			if candidate.CargoSource == "" {
+				candidate.CargoSource = i.CargoSource
+			}
+			if i.Ref == candidate {
+				r = candidate
 				it = i
 				break
 			}
@@ -293,7 +301,7 @@ func goItem(root, file string) Item {
 	if err != nil || bi.Path == "command-line-arguments" || bi.Main.Path == "" {
 		return Item{}
 	}
-	return Item{Ref: Ref{"go", root, bi.Path, strings.TrimSuffix(file, exeSuffix())}, Path: path,
+	return Item{Ref: Ref{Manager: "go", Root: root, Package: bi.Path, Command: strings.TrimSuffix(file, exeSuffix())}, Path: path,
 		Version: strings.TrimPrefix(bi.Main.Version, "v"), Repo: repository(bi.Main.Path)}
 }
 
@@ -315,6 +323,17 @@ func cargoRepo(root string, fields []string) string {
 		}
 	}
 	return ""
+}
+
+// Persist only the source category. A Git URL can contain credentials.
+func cargoSource(fields []string) string {
+	if len(fields) == 3 {
+		switch fields[2] {
+		case "(registry+https://github.com/rust-lang/crates.io-index)", "(sparse+https://index.crates.io/)":
+			return "crates.io"
+		}
+	}
+	return "external"
 }
 
 func cargoItems(root string) ([]Item, bool) {
@@ -343,7 +362,9 @@ func cargoItems(root string) ([]Item, bool) {
 			if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
 				continue
 			}
-			items = append(items, Item{Ref: Ref{"cargo", root, fields[0], strings.TrimSuffix(bin, exeSuffix())}, Version: fields[1], Repo: repo, Path: path})
+			ref := Ref{Manager: "cargo", Root: root, Package: fields[0],
+				Command: strings.TrimSuffix(bin, exeSuffix()), CargoSource: cargoSource(fields)}
+			items = append(items, Item{Ref: ref, Version: fields[1], Repo: repo, Path: path})
 		}
 	}
 	return items, false
@@ -396,7 +417,7 @@ func npmItem(root, pkg, savedCommand string) Item {
 	if runtime.GOOS == "windows" {
 		path = filepath.Join(filepath.Dir(root), name+".cmd")
 	}
-	return Item{Ref: Ref{"npm", root, pkg, name}, Version: m.Version, Repo: repository(url), Path: path}
+	return Item{Ref: Ref{Manager: "npm", Root: root, Package: pkg, Command: name}, Version: m.Version, Repo: repository(url), Path: path}
 }
 
 func brewItem(root, pkg, savedCommand string) Item {
@@ -475,5 +496,5 @@ func brewItem(root, pkg, savedCommand string) Item {
 		}
 	}
 	v, _, _ := strings.Cut(best, "_")
-	return Item{Ref: Ref{"brew", root, pkg, cmd}, Version: v, Repo: repo, Dependency: dep, Path: path}
+	return Item{Ref: Ref{Manager: "brew", Root: root, Package: pkg, Command: cmd}, Version: v, Repo: repo, Dependency: dep, Path: path}
 }
