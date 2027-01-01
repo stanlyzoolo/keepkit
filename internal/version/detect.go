@@ -25,6 +25,12 @@ var versionRe = regexp.MustCompile(`v?(\d+\.\d+[\d.]*)`)
 // then Homebrew's directory layout, then `cargo install --list` — the last two
 // answer without running the tool.
 func InstalledVersion(t loader.Tool) (string, bool) {
+	// Imported installations carry their manager identity. Read that exact
+	// record, even if a different binary now shadows the command on PATH.
+	if t.Install != nil {
+		item, ok := t.Install.Current()
+		return item.Version, ok
+	}
 	var candidates [][]string
 
 	// TrimSpace, matching updater.Detect's update_cmd gate: a whitespace-only
@@ -63,7 +69,7 @@ func InstalledVersion(t loader.Tool) (string, bool) {
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 		// Detached from the controlling terminal: a tool that ignores
 		// --version/-V and starts a TUI must not reach keepkit's screen.
-		proc.DetachTTY(cmd)
+		proc.PrepareProbe(cmd)
 		out, err := cmd.CombinedOutput()
 		cancel()
 		// The tool ignored the flag and booted its own TUI (the same signature
@@ -137,7 +143,7 @@ func cargoListVersion(binName string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "cargo", "install", "--list")
-	proc.DetachTTY(cmd)
+	proc.PrepareProbe(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
@@ -181,6 +187,10 @@ func cargoVersionFromList(list, binName string) string {
 	}
 	return ""
 }
+
+// Comparable reports whether the same normalization used by IsNewer
+// can turn a local version or release tag into a semantic version.
+func Comparable(v string) bool { return canonSemver(v) != "" }
 
 // IsNewer reports whether latest is a newer version than installed.
 // Comparison is semver (pre-releases order below their release); either side

@@ -46,11 +46,7 @@ func selfModel(t *testing.T, meta []loader.ToolMeta, width int, state selfState)
 	return m
 }
 
-// TestAppVersionCell pins the status bar's identity cell: which build this is,
-// dim, on every frame — and the same ↑ an outdated tool row carries once a newer
-// keepkit release is known and still uninstalled. The version shown stays the
-// *running* one: the offer is that this build is behind, not a preview of what
-// it would become.
+// The toolbar shows the running build and only marks pending updates.
 func TestAppVersionCell(t *testing.T) {
 	forceColorProfile(t)
 
@@ -80,6 +76,9 @@ func TestAppVersionCell(t *testing.T) {
 		m.selfLatest = tt.latest
 
 		cell := m.appVersionCell()
+		if !strings.Contains(m.renderToolbar(), cell) {
+			t.Errorf("toolbar missing %q", stripANSI(cell))
+		}
 		if got, want := stripANSI(cell), selfToolName+" "+selfTestVersion; !strings.HasPrefix(got, want) {
 			t.Errorf("state %v: cell = %q, want it to lead with %q", tt.state, got, want)
 		}
@@ -87,17 +86,15 @@ func TestAppVersionCell(t *testing.T) {
 			t.Errorf("state %v latest=%q: arrow = %v, want %v (cell %q)", tt.state, tt.latest, got, tt.wantArrow, stripANSI(cell))
 		}
 		// The version takes the signal role exactly when it carries the arrow;
-		// the rest of the time the whole cell steps back to dim.
+		// the rest of the time the version steps back to dim.
 		if got := strings.Contains(cell, themeSeq(ui.Default.Signal)); got != tt.wantArrow {
 			t.Errorf("state %v: signal role = %v, want %v", tt.state, got, tt.wantArrow)
 		}
 	}
 
-	// A model that was never handed a version renders no cell at all rather than
-	// a bare "keepkit" naming nothing.
 	plain := New(selfBarTools())
-	if got := plain.appVersionCell(); got != "" {
-		t.Errorf("cell without an injected version = %q, want empty", got)
+	if got := stripANSI(plain.appVersionCell()); got != selfToolName {
+		t.Errorf("unversioned build = %q, want just the name", got)
 	}
 }
 
@@ -237,7 +234,7 @@ func TestInitSelfCheckIsNotLast(t *testing.T) {
 	if !ok {
 		t.Fatal("Init must batch several commands")
 	}
-	if _, ok := batch[len(batch)-1]().(readmeMsg); !ok {
+	if _, ok := batch[len(batch)-1]().(entryResult).msg.(readmeMsg); !ok {
 		t.Error("last Init command is no longer the README seed — the self-check must not be appended last")
 	}
 }
@@ -393,7 +390,7 @@ func TestSelfStateSitesAreExhaustive(t *testing.T) {
 	tests := []struct {
 		state       selfState
 		wantBanner  bool // selfBannerCells replaces the hints with a full banner
-		wantCompact bool // selfCompactCell renders the folded right-group cell
+		wantCompact bool // selfCompactCell renders the folded action
 		wantHotkeys bool // the [?] overlay carries a Self group
 		wantU       bool // [U] is bound (a command, or the restart flag)
 		wantArrow   bool // selfUpdateAvailable marks the identity cell's version
@@ -491,12 +488,9 @@ func TestSelfBannerInStatusBar(t *testing.T) {
 		wantCell string
 	}{
 		{
-			// The identity cell says "keepkit v0.4.2" on every frame, so the
-			// absence being checked here is of a self-update *surface*: no offer,
-			// no [U], and no ↑ on the version.
 			name:   "no banner",
 			state:  selfNone,
-			want:   []string{"t track", "keepkit v0.4.2"},
+			want:   []string{"t track"},
 			absent: []string{"available", "U update", "U restart", "↑"},
 		},
 		{
@@ -506,13 +500,11 @@ func TestSelfBannerInStatusBar(t *testing.T) {
 			absent: []string{"t track"},
 		},
 		{
-			// The fold keeps [U] reachable; the subject and the ↑ come from the
-			// identity cell beside it, which is why the fold itself is two words.
 			name:     "dismissed keeps the hints and folds to a cell",
 			state:    selfDismissed,
-			want:     []string{"t track", "keepkit v0.4.2 ↑", "U update"},
+			want:     []string{"t track", "U update keepkit"},
 			absent:   []string{"available", "dismiss"},
-			wantCell: "U update",
+			wantCell: "U update keepkit",
 		},
 		{
 			name:   "updated offers the restart",
@@ -523,17 +515,17 @@ func TestSelfBannerInStatusBar(t *testing.T) {
 		{
 			name:     "restart later folds to a cell",
 			state:    selfUpdatedLater,
-			want:     []string{"t track", "keepkit v0.4.2", "U restart"},
+			want:     []string{"t track", "U restart keepkit"},
 			absent:   []string{"later", "available", "↑"},
-			wantCell: "U restart",
+			wantCell: "U restart keepkit",
 		},
 		{
 			name:     "in flight shows neither banner",
 			state:    selfOffered,
 			updating: true,
-			want:     []string{"t track", "keepkit v0.4.2", "updating…"},
+			want:     []string{"t track", "keepkit updating…"},
 			absent:   []string{"available", "X dismiss"},
-			wantCell: "updating…",
+			wantCell: "keepkit updating…",
 		},
 	}
 	for _, tt := range tests {
@@ -547,6 +539,9 @@ func TestSelfBannerInStatusBar(t *testing.T) {
 				t.Errorf("selfCompactCell() = %q, want %q", got, tt.wantCell)
 			}
 			bar := stripANSI(m.renderStatusBar())
+			if strings.Contains(bar, selfTestVersion) {
+				t.Errorf("running version repeated in Helpbar: %q", bar)
+			}
 			for _, want := range tt.want {
 				if !strings.Contains(bar, want) {
 					t.Errorf("status bar = %q, missing %q", bar, want)
@@ -589,23 +584,21 @@ func TestSelfBannerYieldsToStatusMsg(t *testing.T) {
 	}
 }
 
-// TestSelfCompactCellRightGroupDegradation: the compact cell and the gauge share
-// the right corner. Wide enough for both, they both render; when they no longer
-// fit together the actionable cell is the one that stays.
-func TestSelfCompactCellRightGroupDegradation(t *testing.T) {
+// The folded action has priority over the quota gauge on narrow screens.
+func TestSelfCompactCellDegradation(t *testing.T) {
 	rate := version.RateLimit{Known: true, Limit: 60, Remaining: 42}
 
 	wide := selfModel(t, selfBarTools(), 160, selfDismissed)
 	wide.rate = rate
 	bar := stripANSI(wide.renderStatusBar())
-	if !strings.Contains(bar, gaugeFillGlyph) || !strings.Contains(bar, "keepkit v0.4.2 ↑  U update") {
-		t.Errorf("wide status bar = %q, want the full gauge, the identity cell and the self cell", bar)
+	if !strings.Contains(wide.renderStatusBar(), gaugeFillGlyph) || !strings.Contains(bar, "U update keepkit") {
+		t.Errorf("wide status bar = %q, want the full gauge and folded action", bar)
 	}
 
 	// Wide enough for the hints plus the cell, too narrow for even the compact
 	// gauge beside it. The exact number tracks the hint bar's width, which
 	// shrank when the key hints dropped their brackets.
-	tight := selfModel(t, selfBarTools(), 88, selfDismissed)
+	tight := selfModel(t, selfBarTools(), 76, selfDismissed)
 	tight.rate = rate
 	bar = stripANSI(tight.renderStatusBar())
 	if !strings.Contains(bar, "U update") {
@@ -616,10 +609,7 @@ func TestSelfCompactCellRightGroupDegradation(t *testing.T) {
 	}
 }
 
-// TestSelfCompactCellFitsBaselineTerminal: at the 80x24 baseline the hints alone
-// already fill the bar, so the collapsed cell only appears if it outranks the
-// trailing reminders — and it has to: after [X] it is the feature's one visible
-// surface for the rest of the session, and the gauge it displaces is read-only.
+// A dismissed update remains actionable in all panels at 80x24.
 func TestSelfCompactCellFitsBaselineTerminal(t *testing.T) {
 	for _, focus := range []int{focusTools, focusBrief, focusHelp} {
 		m := selfModel(t, selfBarTools(), 80, selfDismissed)
@@ -627,36 +617,35 @@ func TestSelfCompactCellFitsBaselineTerminal(t *testing.T) {
 		m.rate = version.RateLimit{Known: true, Limit: 60, Remaining: 42}
 
 		bar := stripANSI(m.renderStatusBar())
-		if !strings.Contains(bar, "keepkit v0.4.2 ↑  U update") {
-			t.Errorf("focus %d: 80-col bar = %q, want the identity cell and the collapsed self cell", focus, bar)
+		if !strings.Contains(bar, "U update keepkit") {
+			t.Errorf("focus %d: 80-col bar = %q, want the folded action", focus, bar)
 		}
-		// A dropped hint cell is the price; the leading one must survive.
+		if !strings.Contains(bar, "t track") {
+			t.Errorf("lost leading hint in %q", bar)
+		}
 		if lines := strings.Count(bar, "\n"); lines > 2 {
 			t.Errorf("focus %d: bar wrapped to %d lines: %q", focus, lines+1, bar)
 		}
 	}
 }
 
-// TestRateGaugeUnaffectedWithoutSelfCell: with no banner the right group is the
-// gauge alone and its full → compact → hidden degradation is unchanged.
+// TestRateGaugeUnaffectedWithoutSelfCell: without a banner the Helpbar adapts to width.
 func TestRateGaugeUnaffectedWithoutSelfCell(t *testing.T) {
 	m := selfModel(t, selfBarTools(), 160, selfNone)
 	m.rate = version.RateLimit{Known: true, Limit: 60, Remaining: 42}
 	if bar := stripANSI(m.renderStatusBar()); !strings.Contains(bar, gaugeFillGlyph) {
-		t.Errorf("status bar = %q, want the full gauge", bar)
+		t.Errorf("Helpbar = %q, want the full gauge", bar)
 	}
 
-	// Narrow enough that the bar no longer fits beside the hints, wide enough
-	// for the numbers — and for the identity cell, which outranks the gauge and
-	// is on screen in every state.
-	m = selfModel(t, selfBarTools(), 88, selfNone)
+	// Only the numeric gauge fits alongside the hints.
+	m = selfModel(t, selfBarTools(), 70, selfNone)
 	m.rate = version.RateLimit{Known: true, Limit: 60, Remaining: 42}
 	bar := stripANSI(m.renderStatusBar())
-	if !strings.Contains(bar, "api 18/60") {
-		t.Errorf("status bar = %q, want the compact gauge", bar)
+	if !strings.Contains(bar, "API 18/60") {
+		t.Errorf("Helpbar = %q, want the compact gauge", bar)
 	}
 	if strings.Contains(bar, gaugeFillGlyph) {
-		t.Errorf("status bar = %q, want the bar dropped at this width", bar)
+		t.Errorf("Helpbar = %q, want the bar dropped at this width", bar)
 	}
 }
 
@@ -1301,13 +1290,11 @@ func TestSelfUpdateDoneFailureKeepsPriorState(t *testing.T) {
 		wantContains string
 		wantAbsent   string
 	}{
-		// The identity cell says "keepkit v0.4.2" in every state, so what must be
-		// absent here is the self-update surface: no offer, no [U], no ↑.
 		{name: "never offered", state: selfNone, wantAbsent: "U update"},
 		{name: "offered", state: selfOffered, latest: "v0.5.0", wantContains: "v0.5.0 available"},
-		{name: "folded offer", state: selfDismissed, latest: "v0.5.0", wantContains: "keepkit v0.4.2 ↑  U update"},
+		{name: "folded offer", state: selfDismissed, latest: "v0.5.0", wantContains: "U update keepkit"},
 		{name: "restart pending", state: selfUpdated, wantContains: "keepkit updated"},
-		{name: "restart folded", state: selfUpdatedLater, wantContains: "keepkit v0.4.2  U restart"},
+		{name: "restart folded", state: selfUpdatedLater, wantContains: "U restart keepkit"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1375,12 +1362,14 @@ func TestKeepkitUpdateSelfHandlingGatedOnBuild(t *testing.T) {
 			// The batch is deliberately not executed: fetchInstalledCmd for this name
 			// would run the developer's own keepkit binary.
 			m = mustModel(m.Update(updateDoneMsg{tool: selfToolName}))
-			if m.statusMsg != "updated keepkit" {
-				t.Errorf("statusMsg = %q, want %q on both paths", m.statusMsg, "updated keepkit")
-			}
 			wantState := selfNone
+			wantStatus := "verifying keepkit…"
 			if tt.wantSelf {
 				wantState = selfUpdated
+				wantStatus = "updated keepkit"
+			}
+			if m.statusMsg != wantStatus {
+				t.Errorf("statusMsg = %q, want %q", m.statusMsg, wantStatus)
 			}
 			if m.selfState != wantState {
 				t.Fatalf("selfState = %v, want %v", m.selfState, wantState)

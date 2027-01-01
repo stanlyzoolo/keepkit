@@ -24,26 +24,52 @@ func (m Model) View() string {
 		return "Loading..."
 	}
 
+	if m.setup != nil {
+		return m.renderSetup()
+	}
 	left := m.renderTools()
 	middle := m.renderBrief()
 	right := m.renderHelp()
 	body := lipgloss.JoinHorizontal(lipgloss.Top, left, middle, right)
 	layout := lipgloss.JoinVertical(lipgloss.Left, body, m.renderStatusBar())
-	if m.overlayVisible() {
-		fg := m.renderAPIStatus()
-		if m.mode == modeHotkeys {
+	if m.mode == modeTheme {
+		layout = m.renderThemes(layout)
+	} else if m.overlayVisible() {
+		var fg string
+		switch m.mode {
+		case modeBatch:
+			fg = m.renderBatch()
+		case modeHotkeys:
 			fg = m.renderHotkeys()
+		default:
+			fg = m.renderAPIStatus()
 		}
 		layout = ui.PlaceOverlay(layout, fg, m.sty().OverlayDim)
 	}
-	// Vertical margin only; no horizontal margin so panels/status bar reach the
-	// terminal edges.
-	return lipgloss.NewStyle().Margin(1, 0).Render(layout)
+	frame := lipgloss.JoinVertical(lipgloss.Left, m.renderToolbar(), layout)
+	if m.graphicsEnabled() {
+		if !m.showButtons() || m.width < 12 {
+			frame = ui.ClearButton(updatesImage) + ui.ClearButton(apiImage) + frame
+		}
+		if m.themeButton().x < 0 {
+			frame = ui.ClearButton(themeImage) + frame
+		}
+	}
+	return ui.Presets[m.themeIndex].Paint(frame)
 }
 
 func (m Model) renderStatusBar() string {
 	s := m.sty()
 	style := s.StatusBar.Width(m.width - 2)
+	if m.saveProblem != "" {
+		return style.Render(s.Danger.Render(truncateToWidth(m.saveProblem, max(1, m.width-2))))
+	}
+	if m.mode == modeTheme {
+		return style.Render(fitCells([]string{m.hint("↑↓/j/k", "preview"), m.hint("enter", "save"), m.hint("esc", "cancel")}, hintSep, m.width-2, 0))
+	}
+	if m.mode == modeBatch {
+		return style.Render(m.batchHints())
+	}
 	if m.mode == modeSearch {
 		return style.Render(fmt.Sprintf(
 			"%s %s  %d/%d  %s  %s  %s",
@@ -121,68 +147,32 @@ func (m Model) renderStatusBar() string {
 		return style.Render(m.hint("esc", "close"))
 	}
 	if m.statusMsg != "" {
-		return style.Render(s.AccentBold.Render(m.statusMsg))
+		return style.Render(s.AccentBold.Render(truncateToWidth(flattenLine(m.statusMsg), max(1, m.width-2))))
 	}
 	// The self-update banner replaces the hint cells in all three normal focus
 	// states — one check here rather than one per focus branch, since those are
 	// the only paths left below. A transient statusMsg outranks it (branch
 	// above) and expires on its own after statusMsgTTL.
 	if cells, ok := m.selfBannerCells(); ok {
-		return m.renderHintsBar(style, cells)
+		inner := max(m.width-2, 1)
+		text := fitCells(cells, hintSep, inner, 0)
+		if text == "" {
+			text = truncateToWidth(stripANSI(cells[0]), inner)
+		}
+		return style.Render(text)
 	}
-	return m.renderHintsBar(style, m.globalHints())
+	return m.renderHelpbar(style)
 }
 
-// globalHints is what the status bar carries, and the list is now a definition
-// rather than a selection: a key belongs here exactly when it does the same
-// thing in every focus. Six qualify — the tracker's three verbs (t/u/m), the API
-// overlay, the keys overlay and quit — and nothing else does.
-//
-// enter and / used to lead this list and were the two that failed the
-// definition: enter runs a tool in [1] but installs a release in [2] and does
-// nothing in [3], and / filters the list in [1] but searches [3]'s text from
-// [2]. Both moved to the [1] footer, beside the panel where their meaning is
-// fixed. What is left is genuinely focus-independent, which is what lets one
-// line stay on screen without rewriting itself as the user moves between panels.
-//
-// No space/group cell either: it is [1]-local and its footer carries it. Cells
-// are ordered most-important-first — renderHintsBar drops from the right.
+// Global commands and keyboard help share the center of the Helpbar.
 func (m Model) globalHints() []string {
 	return []string{
 		m.hint("t", "track"),
 		m.hint("u", "untrack"),
 		m.hint("m", "rename"),
-		m.hint("a", "api"),
 		m.hint("?", "keys"),
 		m.hint("q", "quit"),
 	}
-}
-
-// appVersionCell is the status bar's right-hand identity line: the name of the
-// binary the user is looking at and the version it is, dim — the one fact about
-// keepkit itself that is true on every frame, and the answer to "which build is
-// this?" without opening [?].
-//
-// It replaces the pending-updates count that used to sit here. That count was
-// the third surface for the same number ([1]'s title carries it beside the
-// tracked count, and every outdated row carries its own ↑), while the running
-// version had none outside an overlay.
-//
-// When a newer keepkit release is known the version takes the signal color and
-// the ↑ an outdated tool row carries — the same mark for the same fact, so the
-// app announces its own update in the vocabulary it announces everyone else's.
-// The version shown stays the *running* one: the offer is that this is behind,
-// not a preview of what it would become.
-func (m Model) appVersionCell() string {
-	if m.appVersion == "" {
-		return ""
-	}
-	s := m.sty()
-	ver := displayVersion(m.appVersion)
-	if m.selfUpdateAvailable() {
-		return s.Dim.Render(selfToolName+" ") + s.SignalBold.Render(ver+" ↑")
-	}
-	return s.Dim.Render(selfToolName + " " + ver)
 }
 
 // selfUpdateAvailable reports whether a newer keepkit release is known and still
@@ -204,8 +194,7 @@ func (m Model) selfUpdateAvailable() bool {
 }
 
 // updateCount is how many tracked tools have a newer release than the version
-// installed locally. It drives both the [1] panel title and the status bar, so
-// the two can never disagree.
+// installed locally. The Tools title and Helpbar share this count.
 func (m Model) updateCount() int {
 	n := 0
 	for _, mt := range m.meta {
@@ -216,6 +205,13 @@ func (m Model) updateCount() int {
 	return n
 }
 
+func (m Model) updateBadge() string {
+	if n := m.updateCount(); n > 0 {
+		return fmt.Sprintf("%d↑", n)
+	}
+	return ""
+}
+
 // rateGaugeMinGap is the minimum blank columns between the hint bar and the
 // right-aligned API-usage gauge; below it the gauge is downgraded or dropped.
 const rateGaugeMinGap = 2
@@ -223,120 +219,14 @@ const rateGaugeMinGap = 2
 // hintSep separates two hint cells in the status bar.
 const hintSep = "  "
 
-// renderHintsBar lays the status bar out as three zones: keepkit's own identity
-// pinned to the left edge, the hint cells centered, the API-usage gauge pinned to
-// the right edge. inner is StatusBar's content width (m.width-2, the border sits
-// outside it).
-//
-// The two edges are the two facts that are true regardless of what the user is
-// doing — which build this is, and how much API quota is left — so they sit where
-// a reader's eye returns to rather than in the middle of a key list. The keys
-// between them are the ones that mean the same thing in every focus (see
-// globalHints), which is what makes centering them honest: a centered block that
-// changed with focus would just be a moving target. The collapsed self-update
-// cell rides with the version on the left, because it carries its action alone
-// ("U update") and appVersionCell is the subject that names what is being
-// updated — separating them would leave a verb with no noun.
-//
-// The bar must stay exactly one line: StatusBar is width-constrained, so a list
-// wider than inner wraps to a second row and View() returns m.height+1 lines —
-// one row past the terminal, which scrolls the top border off the alt screen.
-// Everything below is about getting back to one line, in order of how
-// *actionable* the thing dropped is: trailing hint cells first (they are ordered
-// most-important-first, so [?] keys and [q] quit go before [t] track), then the
-// gauge (read-only), then the version cell (identity, and its ↑ is repeated under
-// [U] anyway), and the self cell last, since after [X] it is the only remaining
-// way to act on a pending update. The leading hint cell is never dropped, and
-// when even it is too wide — the fused banner cell on a very narrow terminal — it
-// is truncated rather than allowed to wrap.
-func (m Model) renderHintsBar(style lipgloss.Style, cells []string) string {
-	inner := max(m.width-2, 1)
-	// join drops empty members so the pair never renders a stray separator, and
-	// collapses to "" when neither member exists.
-	join := func(parts ...string) string {
-		kept := parts[:0]
-		for _, p := range parts {
-			if p != "" {
-				kept = append(kept, p)
-			}
-		}
-		return strings.Join(kept, hintSep)
-	}
-	// width of a zone plus the blank gap it needs against its neighbour; an
-	// absent zone costs nothing, gap included.
-	claim := func(zone string) int {
-		if zone == "" {
-			return 0
-		}
-		return lipgloss.Width(zone) + rateGaugeMinGap
-	}
-
-	app, self := m.appVersionCell(), m.selfCompactCell()
-	left := join(app, self)
-	hints := strings.Join(cells, hintSep)
-
-	// Fit the hints beside the left zone, shedding trailing cells and then the
-	// left zone's own members in the documented order.
-	for len(cells) > 1 && lipgloss.Width(hints)+claim(left) > inner {
-		cells = cells[:len(cells)-1]
-		hints = strings.Join(cells, hintSep)
-	}
-	if lipgloss.Width(hints)+claim(left) > inner {
-		left = self
-	}
-	if lipgloss.Width(hints)+claim(left) > inner {
-		left = ""
-	}
-	if lipgloss.Width(hints) > inner {
-		// Styling is stripped before the cut: a cut landing inside an escape
-		// sequence would be re-emitted to the terminal verbatim.
-		hints = truncateToWidth(stripANSI(hints), inner)
-	}
-
-	// The gauge takes whatever is left over, widest form first. The marker-only
-	// form is last because it is the least informative — and it exists because
-	// the marker costs a column: without it, arming the degraded state at the
-	// 80-column baseline pushed the whole gauge off the bar, so the session that
-	// most needs announcing was the one that announced nothing.
-	right := ""
-	for _, g := range []string{m.renderRateGauge(false), m.renderRateGauge(true), m.renderRateMarker()} {
-		if g != "" && claim(left)+lipgloss.Width(hints)+claim(g) <= inner {
-			right = g
-			break
-		}
-	}
-
-	// Center the hints on the whole bar, then clamp them into the band the two
-	// edges leave. Centering on the bar rather than on the leftover band is the
-	// point: the block should read as centered on the screen, and the two edges
-	// are rarely the same width.
-	lw, hw := lipgloss.Width(left), lipgloss.Width(hints)
-	start := max((inner-hw)/2, claim(left))
-	if end := inner - claim(right) - hw; start > end {
-		start = max(end, claim(left))
-	}
-
-	var b strings.Builder
-	b.WriteString(left)
-	b.WriteString(strings.Repeat(" ", max(start-lw, 0)))
-	b.WriteString(hints)
-	if right != "" {
-		if pad := inner - lipgloss.Width(b.String()) - lipgloss.Width(right); pad > 0 {
-			b.WriteString(strings.Repeat(" ", pad))
-		}
-		b.WriteString(right)
-	}
-	return style.Render(b.String())
-}
-
 // selfBannerCells returns the self-update banner as most-important-first hint
-// cells (the shape renderHintsBar drops from the right) and whether it replaces
+// cells (the shape fitCells drops from the right) and whether it replaces
 // the normal hints. The announcement and its main action are deliberately fused
 // into one cell: a separate "[U] update" cell would be the first thing dropped
 // on a narrow terminal, leaving an announcement with no way to act on it.
 //
 // While the self-update itself runs there is no banner — the compact
-// "keepkit updating…" cell in the right group is the only in-flight indicator
+// "keepkit updating…" cell on the left is the only in-flight indicator
 // besides the live log in [3] (an untracked keepkit has no card, so the card
 // spinner never fires), and the normal hints stay usable meanwhile.
 func (m Model) selfBannerCells() ([]string, bool) {
@@ -365,27 +255,17 @@ func (m Model) selfBannerCells() ([]string, bool) {
 	return nil, false
 }
 
-// selfCompactCell returns the collapsed self-update cell for the status bar's
-// right group, or "" when the banner is either absent or shown in full. It is
-// what keeps [U] reachable for the rest of the session after [X], so the dismiss
-// is a fold, not a cancel.
-//
-// It carries the action alone and does not name keepkit: appVersionCell sits
-// immediately to its left in the right group and already does, with the ↑ that
-// says the version is behind. Both are governed by the same gate — a state other
-// than selfNone is only ever reached under selfCheckEnabled(), which requires the
-// very appVersion the identity cell renders — so the action can never appear
-// without its subject beside it. Repeating the name cost eight columns to say
-// "keepkit" twice in one corner.
+// The folded action names keepkit so it cannot be confused with an update
+// for the selected tool. The running version lives in the toolbar.
 func (m Model) selfCompactCell() string {
 	if m.selfUpdating() {
-		return m.sty().Dim.Render("updating…")
+		return m.sty().Dim.Render(selfToolName + " updating…")
 	}
 	switch m.selfState {
 	case selfDismissed:
-		return m.hint("U", "update")
+		return m.hint("U", "update "+selfToolName)
 	case selfUpdatedLater:
-		return m.hint("U", "restart")
+		return m.hint("U", "restart "+selfToolName)
 	case selfNone, selfOffered, selfUpdated:
 		// Nothing to collapse: no banner at all, or the full one is on screen.
 	default:
@@ -413,7 +293,7 @@ func (m Model) hint(k, label string) string {
 	return m.key(k) + " " + m.sty().Dim.Render(label)
 }
 
-// gaugeCells is the fixed width of the API-usage bar, independent of whether the
+// gaugeCells is the maximum width of the API-usage bar, independent of whether the
 // limit is 60 (no token) or 5000 (with token) — the fill tracks the used ratio,
 // not an absolute count.
 const gaugeCells = 12
@@ -421,11 +301,11 @@ const gaugeCells = 12
 // gaugeFillGlyph / gaugeTrackGlyph draw the bar. Both must stay width-stable:
 // neither is East-Asian-Ambiguous, so lipgloss.Width counts them as one cell
 // even under RUNEWIDTH_EASTASIAN=1. A full block (█ U+2588) is Ambiguous and
-// would measure as two cells there, inflating the gap math in renderHintsBar
+// would measure as two cells there, inflating the gap math in fitCells
 // and wrongly downgrading or mis-padding the bar.
 const (
-	gaugeFillGlyph  = "▮" // U+25AE black vertical rectangle
-	gaugeTrackGlyph = "░" // U+2591 light shade
+	gaugeFillGlyph  = "▰"
+	gaugeTrackGlyph = "▱"
 )
 
 // gaugeDangerRemaining is where the gauge's fill turns red. It is read against
@@ -443,77 +323,52 @@ const gaugeDangerRemaining = 100
 // conditions), which the gauge's right-edge arithmetic requires.
 const rejectedTokenGlyph = "✕"
 
-// gaugeVisible reports whether there is a quota to show. The gauge is on screen
-// for the whole session once the rate is known: it is also the only place the
-// API surface is visible at all, so hiding it at rest hid the [a] overlay with
-// it — the numbers are the affordance.
 func gaugeVisible(r version.RateLimit) bool {
 	return r.Known && r.Limit > 0
 }
 
-// renderRateGauge builds the right-corner API-usage indicator for the current
-// rate snapshot, or "" when there is nothing to show (see gaugeVisible). It
-// shows used/limit (used = Limit-Remaining), matching the API-status overlay.
-// The bar is ▮ fill / ░ track glyphs — foreground-colored, so it survives a
-// stripped-ANSI profile, and any usage shows at least one filled cell via
-// gaugeFilled. The fill turns danger-red as the window runs out; the ⚠/✕ alarm
-// itself still lives only in the [a] overlay, which the [?] overlay documents —
-// the bar spends no columns advertising a key. compact drops the bar, keeping
-// "api used/limit" for narrow terminals.
-//
-// A rejected token adds a ✕ to the label in both forms — this is the primary
-// place the degraded session is announced, and the compact form is the one a
-// narrow bar keeps, so dropping the marker there would hide the state exactly
-// where the numbers alone are least explicable. It is a suffix rather than a
-// relabel to "anon" because a user with no token is also anonymous and that is
-// not degradation: the ✕ says a credential was refused, and the limit beside it
-// says what is left. One column, sheds with the gauge, and no collision with the
-// ⚠/✕ usage-threshold icons, which live only in the [a] overlay. U+2715 measures
-// one cell under both runewidth conditions (unlike U+00D7, which is East-Asian
-// Ambiguous), so the bar's width arithmetic is unaffected.
-func (m Model) renderRateGauge(compact bool) string {
+// The API button always opens the status overlay. A known quota adds
+// used/limit, plus a meter when space allows. Preserve the rejection mark
+// even when there is only room for the label.
+func (m Model) rateDanger() bool {
+	return m.rate.Remaining < min(gaugeDangerRemaining, m.rate.Limit/4)
+}
+
+func (m Model) renderRateGauge(cells int) string {
 	s := m.sty()
 	r := m.rate
 	if !gaugeVisible(r) {
 		return ""
 	}
 	used := usedOf(r)
-	label := s.Dim.Render("api")
+	label := s.Emphasis.Render("API")
 	if version.TokenRejected() {
 		label += s.Danger.Render(rejectedTokenGlyph)
 	}
 	label += s.Dim.Render(" ")
 	nums := s.Dim.Render(fmt.Sprintf("%d/%d", used, r.Limit))
-	if compact {
+	if cells == 0 {
 		return label + nums
 	}
+	if m.graphicsEnabled() {
+		return label + strings.Repeat(" ", cells+1) + nums
+	}
 	fill := s.GaugeFill
-	if r.Remaining < min(gaugeDangerRemaining, r.Limit/4) {
+	if m.rateDanger() {
 		fill = s.Danger
 	}
-	filled := gaugeFilled(used, r.Limit)
+	filled := gaugeFilled(used, r.Limit, cells)
 	bar := fill.Render(strings.Repeat(gaugeFillGlyph, filled)) +
-		s.GaugeTrack.Render(strings.Repeat(gaugeTrackGlyph, gaugeCells-filled))
+		s.GaugeTrack.Render(strings.Repeat(gaugeTrackGlyph, cells-filled))
 	return label + bar + " " + nums
 }
 
-// renderRateMarker is the gauge's narrowest form: the rejection alone, with no
-// numbers. It exists for one width band — the marker costs a column, and at the
-// 80-column baseline that column is what decided between "api 34/60" and no
-// gauge at all, which would have hidden the degraded state at exactly the
-// default terminal size.
-//
-// Which half survives follows the bar's own rule, that what sheds is what is
-// least actionable: the numbers are a measurement the [a] overlay repeats, the
-// ✕ is the only sign anywhere on the screen that requests stopped carrying the
-// user's token. It returns "" when there is no rejection to report, so a healthy
-// session never gains a form the gauge did not have before.
 func (m Model) renderRateMarker() string {
 	if !version.TokenRejected() || !gaugeVisible(m.rate) {
 		return ""
 	}
 	s := m.sty()
-	return s.Dim.Render("api") + s.Danger.Render(rejectedTokenGlyph)
+	return s.Emphasis.Render("API") + s.Danger.Render(rejectedTokenGlyph)
 }
 
 // usedOf returns consumed requests (Limit-Remaining) clamped to [0,Limit], the
@@ -531,29 +386,15 @@ func usedOf(r version.RateLimit) int {
 	return used
 }
 
-// gaugeFilled maps used/limit onto the fixed gaugeCells-wide bar, rounding to the
-// nearest cell with integer math (no math import) and clamping to [0,gaugeCells].
-// The rounded ratio is then clamped into a truthful range: any usage shows at
-// least one cell (with limit 5000 the first cell would otherwise need ~209
-// requests), and only exhaustion renders a full bar (used < limit caps at
-// gaugeCells-1). Outside those edge bands the fill tracks the used ratio only,
-// so limit 60 and limit 5000 fill identically at the same percentage.
-func gaugeFilled(used, limit int) int {
+// Round to the nearest unit, reserving empty and full for the exact endpoints.
+func gaugeFilled(used, limit, cells int) int {
 	if limit <= 0 || used <= 0 {
 		return 0
 	}
-	filled := (used*gaugeCells + limit/2) / limit
-	if filled < 1 {
-		filled = 1
+	if used >= limit {
+		return cells
 	}
-	maxFill := gaugeCells
-	if used < limit {
-		maxFill = gaugeCells - 1
-	}
-	if filled > maxFill {
-		filled = maxFill
-	}
-	return filled
+	return min(cells-1, max(1, (used*cells+limit/2)/limit))
 }
 
 // rateLowThreshold is the number of remaining GitHub API requests at or below
@@ -602,6 +443,8 @@ func maskToken(t string) string {
 	}
 	return t[:4] + strings.Repeat("•", 8) + t[len(t)-4:]
 }
+
+func (m Model) apiWidth() int { return max(1, min(60, m.width-8)) }
 
 // renderAPIStatus builds the API-status overlay body: an optional add-token
 // nudge (when none is configured or the configured one was refused), the token
@@ -677,6 +520,8 @@ func (m Model) renderAPIStatus() string {
 	}
 
 	if m.mode == modeTokenInput {
+		m.tokenInput.Width = max(1, m.apiWidth()-10)
+		m.tokenInput.SetCursor(m.tokenInput.Position())
 		b.WriteString("\n" + s.AccentBold.Render("token ") + m.tokenInput.View() + "\n")
 	}
 	if m.tokenError != "" {
@@ -684,19 +529,16 @@ func (m Model) renderAPIStatus() string {
 	}
 
 	b.WriteString("\n")
-	var hints string
 	if m.mode == modeTokenInput {
-		hints = m.hint("enter", "validate & save") + "  " + m.hint("esc", "cancel")
+		b.WriteString(m.hint("enter", "validate & save") + "  " + m.hint("esc", "cancel"))
 	} else {
-		hints = m.hint("e", "set token") + "  "
+		b.WriteString(m.hint("e", "set token") + "  ")
 		if source == "config" {
-			hints += m.hint("d", "remove token") + "  "
+			b.WriteString(m.hint("d", "remove token") + "  ")
 		}
-		hints += m.hint("r", "refresh") + "  " + m.hint("esc", "close")
+		b.WriteString(m.hint("r", "refresh") + "  " + m.hint("esc", "close"))
 	}
-	b.WriteString(s.Text.Render(hints))
-
-	return s.OverlayBorder.Render(b.String())
+	return s.OverlayBorder.Width(m.apiWidth() + 2).Render(b.String())
 }
 
 // The [?] overlay's spacing. The grid is two columns of a dozen-odd short
@@ -777,14 +619,14 @@ func (m Model) renderHotkeys() string {
 
 	col1 := renderColumn([]hotkeyGroup{
 		{"global", []hotkeyRow{
-			{"1/2/3", "focus panel"},
-			{"←/→", "move focus"},
+			{"1/2/3 ←/→", "focus panel"},
+			{"4", "batch updates"},
 			{"esc/q", "back / quit"},
-			{"t", "track a repo"},
+			{"t / d", "track / discover"},
 			{"u", "untrack selected"},
 			{"m", "rename selected"},
 			{"a", "api usage"},
-			{"?", "this overlay"},
+			{"? / T", "keys / theme"},
 		}},
 		{"[1] tools", []hotkeyRow{
 			{"j/k", "move selection"},
@@ -859,11 +701,8 @@ func (m Model) renderHotkeys() string {
 }
 
 func (m Model) calcVpHeight() int {
-	// Match the panel's inner content height. lipgloss adds borders outside the
-	// configured Height, so Height(m.height-7) gives exactly m.height-7 content
-	// rows; the viewport plus its footer must fill them so the scrollbar reaches
-	// the bottom.
-	return max(m.height-7, 1)
+	// Reserve the framed toolbar, two panel borders and the three-row Helpbar.
+	return max(m.height-toolbarHeight-helpbarHeight-2, 1)
 }
 
 // panelFooterRows is how many of a panel's content rows belong to its footer: a
@@ -1264,7 +1103,7 @@ func (m Model) buildToolRows() (string, []int, []int) {
 		if m.mode == modeSearch {
 			sb.WriteString(s.Note.Render("  no matches.") + "\n")
 		} else {
-			sb.WriteString(s.Note.Render("  no tools tracked.\n  press t to add one.") + "\n")
+			sb.WriteString(s.Note.Render("  no tools tracked.\n  d discover · t add") + "\n")
 		}
 	}
 
@@ -1417,11 +1256,18 @@ func (m Model) renderTools() string {
 	// tracker's whole point, so it is the one thing in a panel title that gets
 	// the signal color.
 	title := m.focusTitle("1", "tools", focused)
-	if n := len(m.meta); n > 0 {
-		title = title.append(fmt.Sprintf(" %d", n), " "+s.Dim.Render(fmt.Sprintf("%d", n)))
+	// Reserve the same two spaces and border segment as insetPanelTitle.
+	// Keep [1] visible when the counts would displace the whole label.
+	appendCount := func(label string, style lipgloss.Style) {
+		if lipgloss.Width(title.plain+" "+label)+3 <= m.toolsW {
+			title = title.append(" "+label, " "+style.Render(label))
+		}
 	}
-	if n := m.updateCount(); n > 0 {
-		title = title.append(fmt.Sprintf(" %d↑", n), " "+s.Signal.Render(fmt.Sprintf("%d↑", n)))
+	if n := len(m.meta); n > 0 {
+		appendCount(fmt.Sprint(n), s.Dim)
+	}
+	if badge := m.updateBadge(); badge != "" {
+		appendCount(badge, s.Signal)
 	}
 
 	// enter joins / and space here because it is a [1] action, not a global one:
@@ -1447,8 +1293,7 @@ func (m Model) renderBrief() string {
 	// everything else the card can do.
 	var cells []string
 	if t, ok := m.selectedTool(); ok && m.hasUpdate(t.Name) {
-		latest := version.DisplayVersion(m.versions[t.Name].Latest)
-		cells = append(cells, m.hint("enter", "update to "+latest))
+		cells = append(cells, m.hint("enter", "update to "+version.DisplayVersion(m.versions[t.Name].Latest)))
 	}
 	// No note/tags cells: both keys are already offered in the meta line above,
 	// beside the values they edit, and a footer repeating them spends the row
@@ -1665,7 +1510,7 @@ func (m Model) buildCard() (string, map[int]string) {
 	s := m.sty()
 	links := make(map[int]string)
 	if len(m.meta) == 0 {
-		return indentLines(s.Note.Render("no tools tracked.\npress t to add one.")), links
+		return indentLines(s.Note.Render("no tools tracked.\nd discover · t add")), links
 	}
 
 	t, ok := m.selectedTool()
@@ -1724,7 +1569,9 @@ func (m Model) buildCard() (string, map[int]string) {
 	if hasCard && card.About != "" {
 		sb.WriteString(s.Text.Render(wrapText(card.About, inner)) + "\n")
 	}
-	if !hasCard && m.repoStatus[t.Name] == "rate-limited" {
+	if issue, failed := m.releaseIssues[t.Name]; failed {
+		sb.WriteString(s.SignalBold.Render(issue.cardHint(hasCard)) + "\n")
+	} else if !hasCard && m.repoStatus[t.Name] == "rate-limited" {
 		sb.WriteString(s.SignalBold.Render("rate limited — press a") + "\n")
 	}
 
@@ -1745,6 +1592,13 @@ func (m Model) buildCard() (string, map[int]string) {
 	if m.changelogLoadingFor == t.Name {
 		changelogContent = s.Note.Render("loading changelog…") + "\n"
 	} else if data, hasLog := m.changelogData[t.Name]; hasLog {
+		// The separate changelog response may belong to a prior release.
+		// Keep the body and link together with the version shown above.
+		mismatched := data.tag != "" && data.tag != card.Latest
+		fallback := data.err != nil && (card.Body != "" || card.HtmlUrl != "")
+		if card.Latest != "" && (mismatched || fallback) {
+			data = changelogMsg{toolName: t.Name, tag: card.Latest, body: card.Body, htmlUrl: card.HtmlUrl, publishedAt: card.PublishedAt}
+		}
 		changelogContent = m.renderChangelogBlock(data)
 		// Only a successful fetch with a URL leads with one — that is the line
 		// to register, and it comes from the same data the block rendered from,
@@ -2126,7 +1980,11 @@ func (c *changelogRenderCache) lines(body string, width int) []mdLine {
 func (m Model) renderChangelogBlock(msg changelogMsg) string {
 	s := m.sty()
 	if msg.err != nil {
-		return changelogIndent + s.Text.Render("changelog unavailable: "+msg.err.Error()) + "\n"
+		hint := "notes failed · [r] retry"
+		if errors.Is(msg.err, version.ErrRateLimited) {
+			hint = "rate limited · [a] quota"
+		}
+		return changelogIndent + s.Text.Render(hint) + "\n"
 	}
 	var sb strings.Builder
 	// The release notes alone: the link to the release page and the version
@@ -2180,15 +2038,10 @@ func (m Model) renderChangelogBlock(msg changelogMsg) string {
 // by it.
 const changelogIndent = "  "
 
-// panelRow converts a click's screen Y into a 0-based row inside a panel's
-// viewport, or -1 when the click is not on the viewport at all. Row 0 is the
-// outer top margin, row 1 the panel's top border, row 2 the viewport's first
-// row; anything from the viewport's bottom edge down (the panel's lower border,
-// the status and hints bars) is outside too. Both panels share it so a stray Y
-// can never be mapped onto content — with an offset viewport, a click on the
-// chrome would otherwise resolve to a real list row or card link.
+// panelRow excludes the toolbar, panel borders, footers and Helpbar before
+// applying any scroll offset that could turn a click there into a real link.
 func panelRow(y, vpHeight int) int {
-	row := y - 2
+	row := y - panelContentY
 	if row < 0 || row >= vpHeight {
 		return -1
 	}
@@ -2197,7 +2050,9 @@ func panelRow(y, vpHeight int) int {
 
 func (m Model) hasUpdate(toolName string) bool {
 	vi, ok := m.versions[toolName]
-	return ok && version.IsNewer(vi.Installed, vi.Latest)
+	// During startup many rows have only one side of the comparison.
+	return ok && vi.Installed != "" && vi.Latest != "" && vi.Installed != vi.Latest &&
+		version.IsNewer(vi.Installed, vi.Latest)
 }
 
 // panelContentStartX returns the first screen column of the given panel's
@@ -2393,6 +2248,10 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// in modeNormal — while an input mode owns the keyboard a click must not
 	// move selectedMeta() under it (wrong-target note/tags/rename commits).
 	// Under any overlay nothing may move: scrolling there is invisible.
+	if m.ready && m.mode == modeTheme {
+		cmd := m.themeMouse(msg)
+		return flushPendingLaunch(m, cmd)
+	}
 	if !m.ready || m.overlayVisible() {
 		return m, nil
 	}
@@ -2411,6 +2270,9 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m.handleSelectableMouse(focusHelp, msg, clickable, nil)
 	}
 
+	if msg.Y < toolbarHeight || msg.Y >= m.height-helpbarHeight {
+		return m, nil
+	}
 	// Panels sit flush (each is panelW+2 wide incl. borders) with no outer
 	// horizontal margin, so screen X maps directly to panel spans.
 	toolsPanelEnd := m.toolsW + 2
@@ -2511,6 +2373,8 @@ func (m Model) readmeContent(name string) (string, bool) {
 		return "No README in " + t.GitHub + ".\nPress [H] for --help.", false
 	case errors.Is(data.err, version.ErrRateLimited):
 		return "rate limited — press a", false
+	case data.err != nil:
+		return "README unavailable.\nRetry with [r] in Brief or press [H] for --help.", false
 	}
 	return "No README for " + name + ".\nPress [H] for --help.", false
 }
@@ -2578,7 +2442,7 @@ func (m Model) updateOutcomeBlock() string {
 		lines = append(lines, single(o.err.Error(), s.Text, "  ")...)
 	}
 	if o.verified {
-		text, kind := updateVerifyLine(o.tool, o.was, o.now, o.nowPresent)
+		text, kind := updateVerifyLine(o)
 		style := s.Ok
 		switch kind {
 		case outcomeWarn:

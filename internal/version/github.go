@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -131,10 +132,13 @@ func shouldReplaceRate(cur, snap RateLimit, now time.Time) bool {
 // retry before the mark lands — bounded by the tool count, and those requests
 // would have failed outright anyway.
 func doGH(req *http.Request) (*http.Response, error) {
+	return doGHWithToken(req, resolveToken())
+}
+
+func doGHWithToken(req *http.Request, token string) (*http.Response, error) {
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/vnd.github.v3+json")
 	}
-	token := resolveToken()
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -381,18 +385,11 @@ type CacheEntry struct {
 	Stars       int            `json:"stars,omitempty"`
 	Languages   map[string]int `json:"languages,omitempty"`
 	Readme      string         `json:"readme,omitempty"`
-	// ReadmeCheckedAt is deliberately separate from CheckedAt: the repo-card
-	// freshness gate in getRepoData is CheckedAt-only with no content check, so
-	// a successful README fetch stamping the shared timestamp would mark a
-	// deliberately stale (rate-limited) repo pass as fresh and serve a blank
-	// card for the whole TTL. Two timestamps keep the poison guards independent.
-	ReadmeCheckedAt time.Time `json:"readme_checked_at,omitzero"`
-	// ReleaseCheckedAt mirrors ReadmeCheckedAt for the release-only pass that
-	// SelfLatest makes (selfcheck.go), and is separate from CheckedAt for the
-	// same reason: getRepoData's freshness gate is CheckedAt-only with no content
-	// check, so a release-only pass stamping the shared timestamp would mark a
-	// never-fetched (or deliberately stale) repo card as fresh and serve a blank
-	// card for the whole TTL. Each poison guard owns its own timestamp.
+	// RetryCard keeps the last good timestamp for a previously fresh card
+	// when a forced check fails. The next normal lookup must retry it.
+	RetryCard bool `json:"retry_card,omitempty"`
+	// Neither README nor release-only queries settle repository metadata.
+	ReadmeCheckedAt  time.Time `json:"readme_checked_at,omitzero"`
 	ReleaseCheckedAt time.Time `json:"release_checked_at,omitzero"`
 	// ReleaseMissing records that the last conclusive release fetch answered 404
 	// ("no latest release"): a repo that never published one, a single release
@@ -436,6 +433,9 @@ type ReleaseInfo struct {
 // version line and the repo card, so version and card no longer each fetch the
 // repo info separately.
 type RepoData struct {
+	// Partial means that one core endpoint succeeded and the other failed.
+	// On a total failure all returned fields come from the cache.
+	Partial     bool
 	Latest      string
 	RepoStatus  string
 	About       string
@@ -503,20 +503,15 @@ func repoDataFromEntry(e CacheEntry) RepoData {
 
 type Cache map[string]CacheEntry
 
-// GetRepoData fetches release, repo info and languages for a tool's github
-// field in a single pass and returns the combined data. A cache entry within
-// TTL is served without any network call. On a miss it makes one call to each
-// endpoint and persists the result atomically via updateCacheEntry; fields
-// whose fetch fails are kept from the existing entry (stale fallback), so a
-// rate-limited release does not wipe a previously known tag or card. Freshness
-// is decided on CheckedAt alone: a failed languages fetch leaves Languages nil
-// but must not force a full three-endpoint re-fetch on every subsequent start.
-// A total failure (both release and repo info fail) is not written at all, so a
-// cold-cache outage does not poison the entry as fresh-but-empty for the TTL.
-// A partial failure — one core endpoint succeeds, the other fails transiently
-// (rate limit / network / 5xx) — still merges the successful field but does NOT
-// advance CheckedAt, so the entry stays stale and the next start retries to
-// fill the missing field instead of serving it blank for the whole TTL.
+// A repository response always sets RepoStatus, even for an empty
+// description. Older caches can carry a CheckedAt from release notes alone.
+func (e CacheEntry) cardFresh() bool {
+	return !e.RetryCard && e.RepoStatus != "" && time.Since(e.CheckedAt) < cacheTTL
+}
+
+// GetRepoData merges the release, repository info and languages. Only
+// conclusive release and repository responses settle a card for the TTL.
+// Languages are optional. A failed refresh keeps previous values available.
 func GetRepoData(githubField string) RepoData {
 	return getRepoData(githubField, false)
 }
@@ -529,9 +524,7 @@ func RefreshRepoData(githubField string) RepoData {
 	return getRepoData(githubField, true)
 }
 
-// getRepoData is the shared implementation. force skips only the freshness
-// short-circuit; the fetch, merge and conclusive-CheckedAt logic are identical
-// on both paths.
+// A forced check bypasses the TTL and can leave a warm entry due for retry.
 func getRepoData(githubField string, force bool) RepoData {
 	if githubField == "" {
 		return RepoData{}
@@ -541,9 +534,8 @@ func getRepoData(githubField string, force bool) RepoData {
 		return RepoData{}
 	}
 
-	cache := LoadCache()
-	entry, cached := cache[repo]
-	if !force && cached && time.Since(entry.CheckedAt) < cacheTTL {
+	entry, cached := cachedEntry(repo)
+	if !force && cached && entry.cardFresh() {
 		d := repoDataFromEntry(entry)
 		// A fresh entry is a settled one: some earlier pass stamped CheckedAt
 		// under the conclusiveness rule below.
@@ -553,27 +545,30 @@ func getRepoData(githubField string, force bool) RepoData {
 
 	info, relErr := fetchRelease(repo)
 	repoStatus, about, stars, infoErr := fetchRepoInfo(repo)
-	langs, _ := fetchLanguages(repo)
 
 	// Surface the more actionable failure so the UI can name it instead of
 	// rendering a silent no-op. The data itself may still carry stale cache
 	// values; the error is advisory.
 	fetchErr := pickFetchErr(relErr, infoErr)
 
-	// Total fetch failure (offline / rate-limited): both the release and the repo
-	// info endpoints failed. Do not write a fresh-but-empty entry — since freshness
-	// is decided on CheckedAt alone, that would read back as a valid cache hit and
-	// suppress any retry for the full TTL. Return the stale entry (zero value if the
-	// cache was cold) so the next start retries.
+	// Skip languages when neither core endpoint returned usable data.
+	// Keep a cold miss off disk. For a failed forced refresh of a warm
+	// card, invalidate only the snapshot we actually tried to refresh.
+	retryWarm := force && entry.cardFresh()
 	if relErr != nil && infoErr != nil {
+		if retryWarm {
+			updateCacheEntry(repo, func(e CacheEntry) CacheEntry {
+				if e.CheckedAt.Equal(entry.CheckedAt) {
+					e.RetryCard = true
+				}
+				return e
+			})
+		}
 		d := repoDataFromEntry(entry)
 		d.Err = fetchErr
-		// Conclusive stays false: nothing was fetched and nothing was written, so
-		// the caller must keep retrying. The flag and not the error carries that —
-		// a definitive "no releases" arrives with a nil error on a pass that DID
-		// settle the tool, so the two cannot be derived from one another.
 		return d
 	}
+	langs, _ := fetchLanguages(repo)
 
 	// Only a conclusive pass may advance CheckedAt (mark the entry fresh). A
 	// core fetch is conclusive when it either succeeded or returned a definitive
@@ -606,6 +601,9 @@ func getRepoData(githubField string, force bool) RepoData {
 		e := existing
 		if conclusive {
 			e.CheckedAt = time.Now()
+			e.RetryCard = false
+		} else if retryWarm && e.CheckedAt.Equal(entry.CheckedAt) {
+			e.RetryCard = true
 		}
 		// The release half of the write — tuple on success, ReleaseMissing both
 		// ways — is applyReleaseOutcome's single definition, shared with the two
@@ -635,6 +633,7 @@ func getRepoData(githubField string, force bool) RepoData {
 		return e
 	})
 	d := repoDataFromEntry(stored)
+	d.Partial = fetchErr != nil
 	d.Err = fetchErr
 	d.Conclusive = conclusive
 	return d
@@ -663,10 +662,10 @@ func getChangelog(githubField string, force bool) (ReleaseInfo, error) {
 		return ReleaseInfo{}, fmt.Errorf("cannot parse github field: %q", githubField)
 	}
 
-	cache := LoadCache()
-	entry, cached := cache[repo]
+	entry, cached := cachedEntry(repo)
 
-	if !force && cached && time.Since(entry.CheckedAt) < cacheTTL && entry.Body != "" {
+	if !force && cached && entry.Body != "" &&
+		(entry.cardFresh() || time.Since(entry.ReleaseCheckedAt) < cacheTTL) {
 		return ReleaseInfo{Tag: entry.Latest, Body: entry.Body, HtmlUrl: entry.HtmlUrl, PublishedAt: entry.PublishedAt}, nil
 	}
 
@@ -683,7 +682,9 @@ func getChangelog(githubField string, force bool) (ReleaseInfo, error) {
 		if errors.Is(err, errNoReleases) {
 			markReleaseMissing(repo)
 		}
-		if cached {
+		// A README or repo-info entry alone says nothing about a release.
+		// A confirmed 404 with no retained tuple simply has no notes.
+		if entry.Body != "" || entry.HtmlUrl != "" || errors.Is(err, errNoReleases) {
 			return ReleaseInfo{Tag: entry.Latest, Body: entry.Body, HtmlUrl: entry.HtmlUrl, PublishedAt: entry.PublishedAt}, nil
 		}
 		return ReleaseInfo{}, err
@@ -696,7 +697,7 @@ func getChangelog(githubField string, force bool) (ReleaseInfo, error) {
 	// fetch a release; this one only adds its own freshness stamp.
 	updateCacheEntry(repo, func(existing CacheEntry) CacheEntry {
 		e := applyReleaseOutcome(existing, info, nil)
-		e.CheckedAt = time.Now()
+		e.ReleaseCheckedAt = time.Now()
 		return e
 	})
 	return info, nil
@@ -728,8 +729,7 @@ func getReadme(githubField string, force bool) (string, error) {
 		return "", fmt.Errorf("cannot parse github field: %q", githubField)
 	}
 
-	cache := LoadCache()
-	entry, cached := cache[repo]
+	entry, cached := cachedEntry(repo)
 
 	if !force && cached && time.Since(entry.ReadmeCheckedAt) < cacheTTL && entry.Readme != "" {
 		return entry.Readme, nil
@@ -906,14 +906,40 @@ func fetchLatestTag(repo string) (string, error) {
 	return best, nil
 }
 
+// A card, its release notes and the self-check can ask for the same
+// release concurrently. Share only the HTTP pass currently in flight.
+// A credential change must start a separate request.
+type releaseCall struct {
+	done chan struct{}
+	info ReleaseInfo
+	err  error
+}
+
+var releaseCalls sync.Map
+
 func fetchRelease(repo string) (ReleaseInfo, error) {
+	token := resolveToken()
+	key := struct{ repo, token string }{repo, token}
+	call := &releaseCall{done: make(chan struct{})}
+	if active, ok := releaseCalls.LoadOrStore(key, call); ok {
+		shared := active.(*releaseCall)
+		<-shared.done
+		return shared.info, shared.err
+	}
+	defer close(call.done)
+	defer releaseCalls.Delete(key)
+	call.info, call.err = requestRelease(repo, token)
+	return call.info, call.err
+}
+
+func requestRelease(repo, token string) (ReleaseInfo, error) {
 	url := apiBase() + "/repos/" + repo + "/releases/latest"
 
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return ReleaseInfo{}, err
 	}
-	resp, err := doGH(req)
+	resp, err := doGHWithToken(req, token)
 	if err != nil {
 		return ReleaseInfo{}, err
 	}
@@ -963,25 +989,69 @@ func cacheFilePath() (string, error) {
 	return filepath.Join(base, "keepkit", "cache.json"), nil
 }
 
+// The immutable snapshot belongs to a particular file, including its identity:
+// another KeepKit session can atomically replace it with a file of the same size.
+// Readers never expose the shared map or its nested language maps.
+var snapshot struct {
+	sync.Mutex
+	path string
+	info os.FileInfo
+	data Cache
+}
+
+func cachedEntry(repo string) (CacheEntry, bool) {
+	entry, ok := cacheSnapshot()[repo]
+	entry.Languages = maps.Clone(entry.Languages)
+	return entry, ok
+}
+
+// LoadCache returns a private, writable copy for read-modify-write callers.
 func LoadCache() Cache {
+	data := cacheSnapshot()
+	out := make(Cache, len(data))
+	for repo, entry := range data {
+		entry.Languages = maps.Clone(entry.Languages)
+		out[repo] = entry
+	}
+	return out
+}
+
+func cacheSnapshot() Cache {
 	path, err := cacheFilePath()
 	if err != nil {
 		logx.Errorf("version.LoadCache: resolve path: %v", err)
-		return Cache{}
+		return nil
 	}
+	snapshot.Lock()
+	defer snapshot.Unlock()
+	info, err := os.Stat(path)
+	if err != nil {
+		snapshot.data, snapshot.info = nil, nil
+		if !os.IsNotExist(err) {
+			logx.Errorf("version.LoadCache: stat %s: %v", path, err)
+		}
+		return nil
+	}
+	prev := snapshot.info
+	if snapshot.path == path && prev != nil && os.SameFile(info, prev) &&
+		info.Size() == prev.Size() && info.ModTime().Equal(prev.ModTime()) {
+		return snapshot.data
+	}
+	// Stat before reading: a replacement during the read forces another
+	// lookup on the next call rather than pinning old data to a new file.
 	data, err := os.ReadFile(path)
 	if err != nil {
-		// A cold start with no cache.json yet is not an error.
 		if !os.IsNotExist(err) {
 			logx.Errorf("version.LoadCache: read %s: %v", path, err)
 		}
-		return Cache{}
+		return nil
 	}
 	var c Cache
 	if err := json.Unmarshal(data, &c); err != nil {
 		logx.Errorf("version.LoadCache: parse %s: %v", path, err)
-		return Cache{}
+		return nil
 	}
+	snapshot.path, snapshot.info, snapshot.data = path, info, c
 	return c
 }
 
@@ -1054,7 +1124,27 @@ func SaveCache(c Cache) {
 		logx.Errorf("version.SaveCache: marshal: %v", err)
 		return
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := replaceCache(path, data); err != nil {
 		logx.Errorf("version.SaveCache: write %s: %v", path, err)
 	}
+}
+
+// Readers do not take cacheMu. Publish only a closed, complete file, on
+// the same filesystem as the destination. A failed write leaves the old
+// snapshot available, including cached READMEs from private repositories.
+func replaceCache(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".cache-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) //nolint:errcheck
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }

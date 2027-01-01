@@ -1,7 +1,9 @@
 package model
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -33,6 +35,9 @@ const (
 	modeAPIStatus                // "a": rate-limit / token overlay
 	modeTokenInput               // "e" inside the overlay: masked token entry
 	modeHotkeys                  // "?": static hotkeys-help overlay
+	modeBatch                    // "4": select, review and run tool updates
+	modeDiscover
+	modeTheme // "T": preview and save a color theme
 )
 
 // apiOverlayVisible reports whether the API-status overlay is on screen —
@@ -42,11 +47,10 @@ func (m Model) apiOverlayVisible() bool {
 }
 
 // overlayVisible reports whether any modal overlay is composited over the
-// layout — the [a] API-status overlay (incl. token entry) or the [?] hotkeys
-// overlay. It is the single "modal on screen" predicate for View() and the
+// layout. It is the single "modal on screen" predicate for View() and the
 // mouse gate, so a new overlay only has to extend this one helper.
 func (m Model) overlayVisible() bool {
-	return m.apiOverlayVisible() || m.mode == modeHotkeys
+	return m.apiOverlayVisible() || m.mode == modeHotkeys || m.mode == modeBatch || m.mode == modeTheme
 }
 
 // updateHotkeys handles keys while the [?] hotkeys overlay is open: esc, q, or
@@ -68,13 +72,14 @@ func (m Model) updateHotkeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) updateNoteEdit(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		m.mode = modeNormal
-		m.noteInput.Blur()
 		if mt, ok := m.selectedMeta(); ok {
 			mt.Note = strings.TrimSpace(m.noteInput.Value())
-			m.meta = loader.UpsertMeta(m.meta, mt)
-			loader.SaveMeta(m.meta) //nolint:errcheck
+			if !m.saveEntry(mt) {
+				return m, nil
+			}
 		}
+		m.mode = modeNormal
+		m.noteInput.Blur()
 		m.briefViewport.SetContent(m.renderCard())
 		return m, nil
 	case "esc":
@@ -109,12 +114,11 @@ func parseTag(raw string) []string {
 func (m Model) updateTagsEdit(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		m.mode = modeNormal
-		m.tagsInput.Blur()
 		if mt, ok := m.selectedMeta(); ok {
 			mt.Tags = parseTag(m.tagsInput.Value())
-			m.meta = loader.UpsertMeta(m.meta, mt)
-			loader.SaveMeta(m.meta) //nolint:errcheck
+			if !m.saveEntry(mt) {
+				return m, nil
+			}
 			// The tag is the tag view's grouping key, so committing one can
 			// move this tool to another section — under the cursor, which
 			// indexes the reordered projection. Remap by name and repaint, the
@@ -124,6 +128,8 @@ func (m Model) updateTagsEdit(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.metaSelected = m.indexOfMeta(mt.Name)
 			m.setToolsContent()
 		}
+		m.mode = modeNormal
+		m.tagsInput.Blur()
 		m.briefViewport.SetContent(m.renderCard())
 		return m, nil
 	case "esc":
@@ -163,6 +169,7 @@ func trackTool(meta []loader.ToolMeta, input string) ([]loader.ToolMeta, string)
 	// bare name is not a request to forget the repo.
 	if prev := loader.FindMeta(meta, name); prev != nil {
 		status = "already tracked"
+		entry.Install = prev.Install
 		entry.Note = prev.Note
 		entry.Tags = prev.Tags
 		entry.UpdateCmd = prev.UpdateCmd
@@ -179,16 +186,19 @@ func trackTool(meta []loader.ToolMeta, input string) ([]loader.ToolMeta, string)
 func (m Model) updateTrackInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		m.mode = modeNormal
-		m.trackInput.Blur()
 		input := strings.TrimSpace(m.trackInput.Value())
 		if input == "" {
+			m.mode = modeNormal
+			m.trackInput.Blur()
 			return m, nil
 		}
 		name, _, _ := loader.ParseToolRef(input)
-		var status string
-		m.meta, status = trackTool(m.meta, input)
-		loader.SaveMeta(m.meta) //nolint:errcheck
+		next, status := trackTool(slices.Clone(m.meta), input)
+		if !m.saveTracker(next) {
+			return m, nil
+		}
+		m.mode = modeNormal
+		m.trackInput.Blur()
 		m.tools = loader.ToolsFromMeta(m.meta)
 		// metaSelected is an index into filteredMeta(), whose update partition
 		// reorders rows relative to m.meta — a raw m.meta index lands the
@@ -209,9 +219,44 @@ func (m Model) updateTrackInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 }
 
+// A command name may immediately be reused for a different installation.
+func (m *Model) forgetEntry(name string) {
+	m.forgetChecks(name)
+	delete(m.helpCache, name)
+	delete(m.repoCards, name)
+	delete(m.versions, name)
+	delete(m.repoStatus, name)
+	delete(m.changelogData, name)
+	delete(m.readmeData, name)
+	delete(m.remoteAnswered, name)
+	delete(m.releaseIssues, name)
+	delete(m.lastRun, name)
+	m.invalidateProbes(name)
+	if m.entryEpoch == nil {
+		m.entryEpoch = make(map[string]uint64)
+	}
+	m.entryEpoch[name]++
+	if m.helpLoadingFor == name {
+		m.helpLoadingFor = ""
+	}
+	if m.refreshingFor == name {
+		m.refreshingFor = ""
+	}
+	if m.launchingFor == name {
+		m.launchingFor = ""
+	}
+	if m.updateLogFor == name && m.updatingFor == "" && !m.selfUpdateLog {
+		m.updateLogFor = ""
+		m.updateOutcome = updateOutcome{}
+	}
+}
+
 func (m Model) updateUntrackConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
+		if !m.saveTracker(loader.RemoveMeta(slices.Clone(m.meta), m.untrackTarget)) {
+			return m, nil
+		}
 		m.mode = modeNormal
 		// A deferred launch fallback for this same tool dies with the
 		// untrack: this dialog-closing enter funnels through
@@ -223,8 +268,7 @@ func (m Model) updateUntrackConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.pendingLaunchName == m.untrackTarget {
 			m.pendingLaunchName, m.pendingLaunchCommand = "", ""
 		}
-		m.meta = loader.RemoveMeta(m.meta, m.untrackTarget)
-		loader.SaveMeta(m.meta) //nolint:errcheck
+		m.forgetEntry(m.untrackTarget)
 		m.tools = loader.ToolsFromMeta(m.meta)
 		m.untrackTarget = ""
 		// Keep metaSelected at the same index so selection lands on the next
@@ -276,29 +320,22 @@ func (m Model) updateRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		old := mt.Name
 		newName := strings.TrimSpace(m.nameInput.Value())
-		updated, err := renameTool(m.meta, old, newName)
+		updated, err := renameTool(slices.Clone(m.meta), old, newName)
 		if err != nil {
 			m.mode = modeNormal
 			m.nameInput.Blur()
 			return m, m.setStatus(err.Error())
+		}
+		if newName != "" && newName != old && !m.saveTracker(updated) {
+			return m, nil
 		}
 		m.mode = modeNormal
 		m.nameInput.Blur()
 		if newName == "" || newName == old {
 			return m, nil
 		}
-		m.meta = updated
-		loader.SaveMeta(m.meta) //nolint:errcheck
 		m.tools = loader.ToolsFromMeta(m.meta)
-		delete(m.helpCache, old)
-		delete(m.repoCards, old)
-		delete(m.versions, old)
-		delete(m.repoStatus, old)
-		delete(m.changelogData, old)
-		delete(m.readmeData, old)
-		delete(m.readmeLoading, old)
-		delete(m.remoteAnswered, old)
-		delete(m.lastRun, old)
+		m.forgetEntry(old)
 		// Displayed index, not a raw m.meta one — the update partition can
 		// reorder rows between the two (same rule as updateTrackInput).
 		m.metaSelected = m.indexOfMeta(newName)
@@ -353,6 +390,10 @@ func (m Model) updateRunInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.setStickyStatus("still launching " + m.launchingFor)
 			return m, nil
 		}
+		// npm can relink a shared command while the prompt is open.
+		if !m.launchAvailable(mt.Name) {
+			return m, m.setStatus("No executable for this installation")
+		}
 		m.lastRun[mt.Name] = command
 		// An explicit new dispatch supersedes a fallback deferred while this
 		// prompt was open (a gated adapter failure landing mid-typing) —
@@ -369,7 +410,7 @@ func (m Model) updateRunInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// not retire it either (setStickyStatus bumps the seq for that).
 		m.launchingFor = mt.Name
 		m.setStickyStatus("launching " + mt.Name + " in " + plan.Terminal + "…")
-		return m, startLaunchCmd(plan, mt.Name, command)
+		return m, m.entryCmd(mt.Name, startLaunchCmd(plan, mt.Name, command))
 	case "esc":
 		m.mode = modeNormal
 		m.runInput.Blur()
@@ -387,6 +428,17 @@ func (m Model) updateRunInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // exact text).
 func launchFallbackStatus(name string) string {
 	return "tab open failed — running " + name + " here"
+}
+
+// A terminal adapter may fail long after the user confirmed the prompt.
+// Recheck shared npm links at every dispatch, including deferred fallbacks.
+func (m Model) launchAvailable(name string) bool {
+	mt := loader.FindMeta(m.meta, name)
+	if mt == nil || mt.Install == nil || mt.Install.Manager != "npm" {
+		return true
+	}
+	_, ok := mt.Install.Current()
+	return ok
 }
 
 // flushPendingLaunch dispatches the exec fallback deferred by the
@@ -412,7 +464,53 @@ func flushPendingLaunch(mdl tea.Model, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	}
 	name, command := m.pendingLaunchName, m.pendingLaunchCommand
 	m.pendingLaunchName, m.pendingLaunchCommand = "", ""
+	if !m.launchAvailable(name) {
+		return m, tea.Batch(cmd, m.setStatus("No executable for this installation"))
+	}
 	return m, tea.Batch(cmd, m.setStatus(launchFallbackStatus(name)), execToolCmd(name, command))
+}
+
+func (m *Model) invalidateProbes(name string) {
+	if m.installEpoch == nil {
+		m.installEpoch = make(map[string]uint64)
+	}
+	m.installEpoch[name]++
+}
+
+// beginUpdate starts a confirmed plan. Single and batch updates share the
+// same process guard, terminal log and timeout.
+func (m *Model) beginUpdate(target string) tea.Cmd {
+	// Discard outstanding local probes for this tool only.
+	m.checks().local.forget(target)
+	m.invalidateProbes(target)
+	m.updatingFor = target
+	m.updateLog = nil
+	m.updateLogFor = target
+	// The previous session's terminal block goes with its buffer: the two are
+	// rendered as one thing, so a stale "✓ finished" left under a log that has
+	// just started would read as this update having already ended.
+	m.updateOutcome = updateOutcome{}
+	// keepkit's own log owns [3] under every selection — an untracked keepkit
+	// has no row of its own (see showsUpdateLog) — while a tool's log is
+	// per-tool sticky, so taking the single buffer over also releases a
+	// finished self-update's claim on the panel. Read off selfUpdating(), which
+	// is updatingFor (just set to target) through the feature's version gate:
+	// with the self-update off, keepkit's row keeps the same per-tool stickiness
+	// as any other row.
+	m.selfUpdateLog = m.selfUpdating()
+	m.briefViewport.SetContent(m.renderCard())
+	// Text-change transition: [3] switches from help to the live log, so
+	// the entry index empties and any spotlight cursor resets.
+	m.setHelpContent()
+	var run tea.Cmd
+	if m.mode == modeBatch {
+		ctx, cancel := context.WithCancel(context.Background())
+		m.batch.cancel = cancel
+		run = runUpdateCmd(ctx, m.updatePlan, target, updateTimeout)
+	} else {
+		run = startUpdateCmd(m.updatePlan, target)
+	}
+	return tea.Batch(m.spinner.Tick, run)
 }
 
 // updateConfirmUpdate handles the modeConfirmUpdate dialog (modeled on
@@ -433,29 +531,8 @@ func (m Model) updateConfirmUpdate(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if target == "" {
 			return m, nil
 		}
-		m.updatingFor = target
-		m.updateLog = nil
-		m.updateLogFor = target
-		// The previous session's terminal block goes with its buffer: the two are
-		// rendered as one thing, so a stale "✓ finished" left under a log that has
-		// just started would read as this update having already ended.
-		m.updateOutcome = updateOutcome{}
-		// keepkit's own log owns [3] under every selection — an untracked keepkit
-		// has no row of its own (see showsUpdateLog) — while a tool's log is
-		// per-tool sticky, so taking the single buffer over also releases a
-		// finished self-update's claim on the panel. Read off selfUpdating(), which
-		// is updatingFor (just set to target) through the feature's version gate:
-		// with the self-update off, keepkit's row keeps the same per-tool stickiness
-		// as any other row.
-		m.selfUpdateLog = m.selfUpdating()
-		m.briefViewport.SetContent(m.renderCard())
-		// Text-change transition: [3] switches from help to the live log, so
-		// the entry index empties and any spotlight cursor resets.
-		m.setHelpContent()
-		return m, tea.Batch(
-			m.spinner.Tick,
-			startUpdateCmd(m.updatePlan, target),
-		)
+		cmd := m.beginUpdate(target)
+		return m, cmd
 	default:
 		// esc or any other key cancels. The plan goes with the target: the two
 		// are written together at the single detect site and read together by the

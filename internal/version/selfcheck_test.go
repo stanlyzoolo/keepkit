@@ -259,8 +259,8 @@ func TestSelfLatestNegativeSharedWithFullPass(t *testing.T) {
 func TestSelfLatestNegativeClearedByChangelogFetch(t *testing.T) {
 	hits := apiServer(t, apiHandlers{release: releaseJSON("v1.2.3")})
 
-	// A negative from an expired window: its own stamp no longer answers, so the
-	// CheckedAt branch — the one the changelog fetch stamps — decides.
+	// A successful changelog fetch replaces this expired negative and
+	// refreshes the release-only timestamp.
 	updateCacheEntry(SelfRepo, func(e CacheEntry) CacheEntry {
 		e.ReleaseMissing = true
 		e.ReleaseCheckedAt = time.Now().Add(-2 * cacheTTL)

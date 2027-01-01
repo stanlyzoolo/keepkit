@@ -75,7 +75,7 @@ func effectiveToken() string {
 }
 
 // resolveToken returns the token to send on a request, or "" when the effective
-// one has been rejected. doGH is its only caller, and deliberately so: the
+// one has been rejected. Only GitHub requests use this resolution. The
 // suppression is about what we put on the wire, not about what the user
 // configured. An accessor that hid a rejected token from the UI would blank the
 // source and the mask in precisely the state the overlay exists to explain.

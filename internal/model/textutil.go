@@ -47,28 +47,31 @@ func formatElapsed(d time.Duration) string {
 	}
 }
 
-// updateVerifyLine states what the post-update re-detect found, which is the
-// only part of the block that speaks about the tool rather than the command.
-// The four results are distinct on purpose: a manager can exit zero having
-// changed nothing (Already up-to-date), and an update can leave no working
-// binary behind at all — both are invisible in an exit status, and both are
-// what the second phase exists to say out loud.
-//
-// present and now are the two independent results of the same probe, so a tool
-// that is installed but will not name its version stays an affirmative answer,
-// exactly as the card's installed: line reads it.
-func updateVerifyLine(tool, was, now string, present bool) (string, outcomeKind) {
+// A successful command can leave the same version installed or even
+// downgrade a tool. Use the same version ordering as the update queue.
+func updateVerifyLine(o updateOutcome) (string, outcomeKind) {
+	label := o.tool + "  "
+	now := version.DisplayVersion(o.now)
+	change := version.DisplayVersion(o.was) + " → " + now
 	switch {
-	case !present:
-		return "✕ " + tool + "  not on PATH", outcomeBad
-	case now == "":
-		return "✓ " + tool + "  installed", outcomeOk
-	case now == was:
-		return "⚠ " + tool + "  still " + version.DisplayVersion(now), outcomeWarn
-	case was == "":
-		return "✓ " + tool + "  " + version.DisplayVersion(now), outcomeOk
+	case !o.nowPresent && o.imported:
+		return "✕ " + label + "saved installation unavailable", outcomeBad
+	case !o.nowPresent:
+		return "✕ " + label + "not on PATH", outcomeBad
+	case o.now == "":
+		return "⚠ " + label + "installed · version unknown", outcomeWarn
+	case !version.Comparable(o.now):
+		return "⚠ " + label + "cannot verify " + now, outcomeWarn
+	case o.was == "":
+		return "✓ " + label + now, outcomeOk
+	case !version.Comparable(o.was):
+		return "⚠ " + label + "cannot compare " + change, outcomeWarn
+	case version.IsNewer(o.now, o.was):
+		return "✕ " + label + "downgraded " + change, outcomeBad
+	case !version.IsNewer(o.was, o.now):
+		return "⚠ " + label + "still " + now, outcomeWarn
 	default:
-		return "✓ " + tool + "  " + version.DisplayVersion(was) + " → " + version.DisplayVersion(now), outcomeOk
+		return "✓ " + label + change, outcomeOk
 	}
 }
 
@@ -444,7 +447,7 @@ var (
 	// with the README pass), so a ~~~ block wrapping ``` samples — how a README
 	// documents markdown itself — stays one block.
 	mdFenceOpenRe = regexp.MustCompile("^[ \t]*(`{3,}|~{3,})")
-	mdHeadingRe = regexp.MustCompile(`^ {0,3}#{1,6}[ \t]+(.*)$`)
+	mdHeadingRe   = regexp.MustCompile(`^ {0,3}#{1,6}[ \t]+(.*)$`)
 	// A rule line: a thematic break (---, ***, ___) or a setext underline
 	// (===). Both are dropped to a blank. Full setext support — retagging the
 	// paragraph above as a heading — is deliberately out of scope; the text

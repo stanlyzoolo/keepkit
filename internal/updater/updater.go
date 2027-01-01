@@ -33,8 +33,9 @@ type Plan struct {
 	// Manager names the detected package manager, in chain order:
 	// "brew" | "go" | "cargo" | "pipx" | "uv" | "pnpm" | "bun" | "npm" | "custom".
 	Manager string
-	Argv    []string // e.g. ["brew", "upgrade", "ripgrep"]
-	Display string   // human-facing command shown in the confirm dialog
+	Argv    []string      // e.g. ["brew", "upgrade", "ripgrep"]
+	Display string        // human-facing command shown in the confirm dialog
+	target  *updateTarget // populated only for automatic plans from discovery
 }
 
 // testHomeDir overrides the home directory in tests (mirrors
@@ -246,7 +247,8 @@ func brewNamePlanAt(name, prefix string) (Plan, bool) {
 //     the platform shell (the user may write pipes or &&) — sh -c everywhere
 //     except Windows, where cmd /c spares the Git Bash requirement — and
 //     detection is skipped entirely.
-//  2. Otherwise the binary is located via LookPath + EvalSymlinks, Go buildinfo
+//  2. An imported tool resolves through its saved package manager and root.
+//  3. Otherwise the binary is located via LookPath + EvalSymlinks, Go buildinfo
 //     is collected via `go version -m`, and the pair is fed to detectFromPath.
 //     A cargo hit is refined with the real crate name from `cargo install
 //     --list`. Helper failures degrade softly — a missing `go`/`cargo` just
@@ -257,6 +259,10 @@ func brewNamePlanAt(name, prefix string) (Plan, bool) {
 func Detect(t loader.Tool) (Plan, error) {
 	if strings.TrimSpace(t.UpdateCmd) != "" {
 		return customPlan(hostGOOS(), t.UpdateCmd), nil
+	}
+
+	if t.Install != nil {
+		return importedPlan(*t.Install)
 	}
 
 	found, err := exec.LookPath(t.Name)
@@ -373,7 +379,7 @@ func runProbe(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
-	proc.DetachTTY(cmd)
+	proc.PrepareProbe(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", err

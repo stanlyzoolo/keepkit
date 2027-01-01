@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/atotto/clipboard"
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/stanlyzoolo/keepkit/internal/launcher"
 	"github.com/stanlyzoolo/keepkit/internal/loader"
@@ -159,15 +159,21 @@ func notFoundExit(err error) bool {
 // fetchInstalledCmd returns a Cmd that detects the installed version of t
 // locally (subprocess) and emits an installedMsg. It never touches the network,
 // so the installed version can render before any GitHub fetch completes.
-func fetchInstalledCmd(t loader.Tool) tea.Cmd {
+func (m *Model) fetchInstalledCmd(t loader.Tool) tea.Cmd {
+	if m.updatingFor == t.Name {
+		return nil // Completion schedules a fresh probe.
+	}
+	epoch := m.installEpoch[t.Name]
 	return safeCmd("fetchInstalledCmd", func() tea.Msg {
-		installed, present := version.InstalledVersion(t)
-		return installedMsg{
-			toolName:  t.Name,
-			installed: installed,
-			present:   present,
-		}
+		msg := probeInstalled(t)
+		msg.epoch = epoch
+		return msg
 	})
+}
+
+func probeInstalled(t loader.Tool) installedMsg {
+	installed, present := version.InstalledVersion(t)
+	return installedMsg{toolName: t.Name, installed: installed, present: present}
 }
 
 // fetchRemoteCmd returns a Cmd that makes a single network pass over t's
@@ -194,7 +200,7 @@ func remoteCmd(t loader.Tool, force bool) tea.Cmd {
 		repoStatus := d.RepoStatus
 		// Rate-limited and no data came back: signal the card to render a
 		// "rate limited" hint. This gives ErrRateLimited a real runtime consumer.
-		if errors.Is(d.Err, version.ErrRateLimited) && d.Latest == "" && d.About == "" {
+		if errors.Is(d.Err, version.ErrRateLimited) && d.Latest == "" && d.About == "" && d.RepoStatus == "" {
 			repoStatus = "rate-limited"
 		}
 		return remoteMsg{
@@ -214,6 +220,7 @@ func remoteCmd(t loader.Tool, force bool) tea.Cmd {
 			rate:       version.Rate(),
 			err:        d.Err,
 			conclusive: d.Conclusive,
+			partial:    d.Partial,
 		}
 	})
 }
@@ -333,17 +340,14 @@ func (m *Model) needsInstalled(t loader.Tool) bool {
 	return !ok || !info.InstalledKnown
 }
 
-// needsRemote reports whether the network pass for t must still run.
-// Requires a GitHub ref (matching the Init() guard) and either an unknown
-// latest tag or a missing repo card — unless the pass already came back clean,
-// which is an answer even when it carried no tag at all (a repo with neither
-// releases nor tags). Without that marker the empty-Latest clause re-dispatched
-// the pass on every cursor visit; see the remoteAnswered field doc for why the
-// marker is the error and not m.repoStatus, and for the honest cost of the
-// repeat (a goroutine and a cache read, not API quota).
+// A failed check remains retryable even if a cached card has a tag.
+// A conclusive answer with no release is still a settled result.
 func (m *Model) needsRemote(t loader.Tool) bool {
 	if t.GitHub == "" {
 		return false
+	}
+	if _, failed := m.releaseIssues[t.Name]; failed {
+		return true
 	}
 	if m.remoteAnswered[t.Name] {
 		return false
@@ -355,10 +359,25 @@ func (m *Model) needsRemote(t loader.Tool) bool {
 	return info.Latest == ""
 }
 
+// Reserve the next retry before dispatch so repeated visits during
+// the request cannot start another one.
+func (m *Model) allowRemoteRetry(name string, now time.Time) bool {
+	issue, failed := m.releaseIssues[name]
+	if !failed {
+		return true
+	}
+	if now.Before(issue.retryAt) {
+		return false
+	}
+	issue.retryAt = now.Add(retryDelay)
+	m.releaseIssues[name] = issue
+	return true
+}
+
 // needsReadme reports whether the README fetch for t must still run. Requires a
 // GitHub ref, no request already in flight, and no session entry at all — an
 // entry holding an error counts as answered, so a 404 or a rate limit is not
-// retried on every cursor movement (a force refresh clears the entry
+// retried on every cursor movement (a force refresh clears a negative entry
 // explicitly). The in-flight check is what keeps the "one request per visited
 // tool" budget honest: the entry appears only when the response lands, so
 // without it a j/k bounce back onto the same tool would fire a second request.
@@ -384,25 +403,24 @@ func (m *Model) refreshSelectedCmd(t loader.Tool) tea.Cmd {
 	if m.refreshingFor == t.Name {
 		return nil
 	}
+	m.forgetChecks(t.Name)
 	if t.GitHub == "" {
-		return tea.Batch(m.setStatus("no repo to refresh"), fetchInstalledCmd(t))
+		return tea.Batch(m.setStatus("no repo to refresh"), m.fetchInstalledCmd(t))
 	}
 	m.refreshingFor = t.Name
 	m.briefViewport.SetContent(m.renderCard())
-	// Drop the session entry so a cached negative (404, rate limit) can recover:
-	// the forced fetch is the only thing that ever revisits it. The deletion
-	// makes needsReadme true again, so the forced request must be marked in
-	// flight or a selection move during the window would fire a second one
-	// (refreshingFor does not cover it — remoteMsg clears that flag as soon as
-	// the repo pass lands, which can be well before the README does).
-	delete(m.readmeData, t.Name)
+	// Retry negative answers and keep readable content during refresh.
+	// A temporary outage must not erase the only copy in memory.
+	if m.readmeData[t.Name].content == "" {
+		delete(m.readmeData, t.Name)
+	}
 	m.markReadmeLoading(t.Name)
 	return tea.Batch(
 		m.spinner.Tick,
-		fetchInstalledCmd(t),
-		refreshRemoteCmd(t),
-		refreshChangelogCmd(t.GitHub, t.Name),
-		refreshReadmeCmd(t.GitHub, t.Name),
+		m.fetchInstalledCmd(t),
+		m.entryCmd(t.Name, refreshRemoteCmd(t)),
+		m.entryCmd(t.Name, refreshChangelogCmd(t.GitHub, t.Name)),
+		m.entryCmd(t.Name, refreshReadmeCmd(t.GitHub, t.Name)),
 	)
 }
 
@@ -416,14 +434,14 @@ func (m *Model) autoFetchCmdsForSelected() tea.Cmd {
 			if _, already := m.changelogData[t.Name]; !already && m.changelogLoadingFor != t.Name {
 				m.changelogLoadingFor = t.Name
 				m.briefViewport.SetContent(m.renderCard())
-				cmds = append(cmds, fetchChangelogCmd(t.GitHub, t.Name))
+				cmds = append(cmds, m.checks().notes.schedule(t.Name, fetchChangelogCmd(t.GitHub, t.Name), true))
 			}
 		}
 		if m.needsInstalled(t) {
-			cmds = append(cmds, fetchInstalledCmd(t))
+			cmds = append(cmds, m.checks().local.schedule(t.Name, m.fetchInstalledCmd(t), true))
 		}
-		if m.needsRemote(t) {
-			cmds = append(cmds, fetchRemoteCmd(t))
+		if m.needsRemote(t) && m.refreshingFor != t.Name && m.allowRemoteRetry(t.Name, time.Now()) {
+			cmds = append(cmds, m.checks().remote.schedule(t.Name, fetchRemoteCmd(t), true))
 		}
 	}
 	if mt, ok := m.selectedMeta(); ok {
@@ -443,18 +461,22 @@ func (m *Model) autoFetchCmdsForSelected() tea.Cmd {
 			// --help subprocess the panel would never show.
 			m.setHelpContent()
 			m.helpViewport.GotoTop()
-			// needsReadme covers the [r] refresh window too: that path deletes
-			// the session entry (so a cached negative can recover) and marks its
-			// own forced fetch in flight, so leaving and re-entering the tool
-			// meanwhile does not spend a second request.
-			if t, ok := m.selectedTool(); ok && m.needsReadme(t) {
-				m.markReadmeLoading(t.Name)
-				cmds = append(cmds, fetchReadmeCmd(t.GitHub, t.Name))
+			// needsReadme covers the [r] refresh window too: that path drops
+			// negative session entries and marks the forced fetch in flight.
+			// Returning to the tool meanwhile won't send a second request.
+			if t, ok := m.selectedTool(); ok {
+				q := &m.checks().readme
+				if m.needsReadme(t) {
+					m.markReadmeLoading(t.Name)
+					cmds = append(cmds, q.schedule(t.Name, fetchReadmeCmd(t.GitHub, t.Name), true))
+				} else {
+					q.promote(t.Name)
+				}
 			}
 		case m.helpCache[mt.Name][m.helpMode] == "":
 			m.helpLoadingFor = mt.Name
 			m.setHelpContent()
-			cmds = append(cmds, fetchHelpCmd(mt.Name, m.helpMode))
+			cmds = append(cmds, m.entryCmd(mt.Name, helpForTool(mt, m.helpMode)))
 		default:
 			m.setHelpContent()
 			m.helpViewport.GotoTop()
@@ -487,7 +509,7 @@ type updateLine struct {
 const updateTimeout = 10 * time.Minute
 
 // detectUpdateCmd resolves the update Plan for t off the Update thread —
-// updater.Detect spawns subprocesses (go version -m, cargo install --list) and
+// updater.Prepare spawns subprocesses (go version -m, cargo install --list) and
 // must never run inside Update(), like every other probe. Emits an
 // updateDetectedMsg; the handler enters the confirm mode or shows a hint.
 //
@@ -497,7 +519,7 @@ const updateTimeout = 10 * time.Minute
 // acceptsUpdateDetect).
 func detectUpdateCmd(t loader.Tool, self bool) tea.Cmd {
 	return safeCmd("detectUpdateCmd", func() tea.Msg {
-		plan, err := updater.Detect(t)
+		plan, err := updater.Prepare(t)
 		return updateDetectedMsg{tool: t.Name, plan: plan, err: err, self: self}
 	})
 }
@@ -510,33 +532,34 @@ func detectUpdateCmd(t loader.Tool, self bool) tea.Cmd {
 // deadline the whole process group is killed (the child is a session leader,
 // so a plain kill would orphan `sh -c` grandchildren).
 //
-// That last sentence is unix-only, and the difference is load-bearing: on
-// Windows proc.KillGroup degrades to Process.Kill on the direct child, so a
-// deadline kill ends `cmd /c` while the real updater (winget, powershell)
-// survives holding the inherited pipe write handle. Without EOF the drain
-// below never returns, cmd.Wait() is never reached and no done item is ever
-// sent — m.updatingFor stays set for the rest of the session. WaitDelay does
-// not rescue this: StdoutPipe creates no copier goroutine, so os/exec's
-// force-close of parentIOPipes only ever runs from inside Wait(). The real fix
-// is a Windows process tree kill (Job Object) in internal/proc, deferred with
-// the cmd /c quoting caveat until a real Windows report justifies it.
+// Windows can only kill the direct child. Close the reader on cancellation
+// on every platform, including when a descendant left the process group.
 func startUpdateCmd(plan updater.Plan, tool string) tea.Cmd {
+	return runUpdateCmd(context.Background(), plan, tool, updateTimeout)
+}
+
+func runUpdateCmd(parent context.Context, plan updater.Plan, tool string, timeout time.Duration) tea.Cmd {
 	return safeCmd("startUpdateCmd", func() tea.Msg {
-		if len(plan.Argv) == 0 {
-			return updateDoneMsg{tool: tool, err: errors.New("empty update command")}
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		cmd, err := plan.Command(ctx)
+		if err != nil {
+			cancel()
+			return updateDoneMsg{tool: tool, err: err}
 		}
 
 		ch := make(chan updateLine, 64)
-		ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
-		cmd := exec.CommandContext(ctx, plan.Argv[0], plan.Argv[1:]...)
 		proc.DetachTTY(cmd)
-		// Kill the process group, not just the direct child, when ctx fires.
-		cmd.Cancel = func() error { return proc.KillGroup(cmd) }
-
 		pipe, err := cmd.StdoutPipe()
 		if err != nil {
 			cancel()
 			return updateDoneMsg{tool: tool, err: err}
+		}
+		cmd.Cancel = func() error {
+			err := proc.KillGroup(cmd)
+			// A detached descendant can outlive the group while holding the
+			// write end. Release the reader so it can reach Wait regardless.
+			_ = pipe.Close()
+			return err
 		}
 		cmd.Stderr = cmd.Stdout // merge stderr into the same pipe (one fd, no copier)
 		if err := cmd.Start(); err != nil {
@@ -555,9 +578,17 @@ func startUpdateCmd(plan updater.Plan, tool string) tea.Cmd {
 			// Wait before all pipe reads finish (it closes the pipe under the
 			// reader). Only after the drain + Wait is the exit error known.
 			streamLines(pipe, func(text string, replace bool) {
-				ch <- updateLine{text: text, replace: replace}
+				select {
+				case ch <- updateLine{text: text, replace: replace}:
+				case <-ctx.Done():
+				}
 			})
 			waitErr := cmd.Wait()
+			// A forced kill normally reports a generic signal or exit code.
+			// Keep the reason for the interruption for the report and retry.
+			if ctx.Err() != nil {
+				waitErr = ctx.Err()
+			}
 			ch <- updateLine{done: true, err: waitErr, elapsed: time.Since(start)}
 			close(ch)
 		}()
@@ -628,6 +659,11 @@ func streamLines(r io.Reader, emit func(text string, replace bool)) {
 }
 
 func fetchHelpCmd(name string, mode int) tea.Cmd {
+	return helpForTool(loader.ToolMeta{Name: name}, mode)
+}
+
+func helpForTool(mt loader.ToolMeta, mode int) tea.Cmd {
+	name := mt.Name
 	return safeCmd("fetchHelpCmd", func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -636,6 +672,19 @@ func fetchHelpCmd(name string, mode int) tea.Cmd {
 		var err error
 		sawTakeover := false
 
+		binary := name
+		if mt.Install != nil {
+			nameOnDisk := mt.Install.Command
+			if mode == helpModeMan {
+				binary = nameOnDisk
+			} else {
+				it, ok := mt.Install.Current()
+				if !ok || it.Path == "" {
+					return helpOutputMsg{toolName: name, mode: mode, err: errors.New("no executable for this installation")}
+				}
+				binary = it.Path
+			}
+		}
 		modeLabel := "--help"
 		if mode == helpModeMan {
 			modeLabel = "man"
@@ -648,7 +697,7 @@ func fetchHelpCmd(name string, mode int) tea.Cmd {
 		// that answers --help/-h/help by booting its own TUI would otherwise
 		// grab /dev/tty and shred keepkit's screen (see internal/proc).
 		if mode == helpModeMan {
-			cmd := exec.CommandContext(ctx, "man", name)
+			cmd := exec.CommandContext(ctx, "man", binary)
 			cmd.Env = append(os.Environ(), "MANPAGER=cat", "MANWIDTH=80", "TERM=dumb")
 			proc.DetachTTY(cmd)
 			output, err = cmd.Output()
@@ -657,7 +706,7 @@ func fetchHelpCmd(name string, mode int) tea.Cmd {
 				if ctx.Err() != nil {
 					break
 				}
-				cmd := exec.CommandContext(ctx, name, args...)
+				cmd := exec.CommandContext(ctx, binary, args...)
 				proc.DetachTTY(cmd)
 				out, e := cmd.CombinedOutput()
 				err = e

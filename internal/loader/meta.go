@@ -1,13 +1,11 @@
 package loader
 
 import (
-	"os"
 	"path/filepath"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/stanlyzoolo/keepkit/internal/configdir"
+	"github.com/stanlyzoolo/keepkit/internal/discovery"
 	"github.com/stanlyzoolo/keepkit/internal/logx"
 )
 
@@ -32,12 +30,13 @@ var StatusCycle = []Status{
 }
 
 type ToolMeta struct {
-	Name   string   `yaml:"name"`
-	Status Status   `yaml:"status"`
-	Added  string   `yaml:"added"`
-	Tags   []string `yaml:"tags,omitempty"`
-	Note   string   `yaml:"note,omitempty"`
-	GitHub string   `yaml:"github,omitempty"`
+	Install *discovery.Ref `yaml:"install,omitempty"`
+	Name    string         `yaml:"name"`
+	Status  Status         `yaml:"status"`
+	Added   string         `yaml:"added"`
+	Tags    []string       `yaml:"tags,omitempty"`
+	Note    string         `yaml:"note,omitempty"`
+	GitHub  string         `yaml:"github,omitempty"`
 	// UpdateCmd is an explicit update command that overrides package-manager
 	// detection. omitempty keeps meta.yaml written without the field backward
 	// compatible.
@@ -85,17 +84,24 @@ func MetaPath() string {
 }
 
 func LoadMeta() ([]ToolMeta, error) {
+	meta, _, err := OpenTracker()
+	return meta, err
+}
+
+// OpenTracker pairs the displayed records with the exact bytes that produced
+// them, before in-memory migrations. A missing file differs from an empty one.
+func OpenTracker() ([]ToolMeta, Tracker, error) {
 	path := MetaPath()
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return []ToolMeta{}, nil
-	}
+	state, err := readTracker(path)
 	if err != nil {
-		return nil, err
+		return nil, Tracker{}, err
 	}
-	var meta []ToolMeta
-	if err := yaml.Unmarshal(data, &meta); err != nil {
-		return nil, err
+	if !state.exists {
+		return []ToolMeta{}, state, nil
+	}
+	meta, err := decodeTracker(state.data)
+	if err != nil {
+		return nil, state, err
 	}
 	// In-memory migration of retired statuses; the file keeps the old value
 	// until the next SaveMeta. Unknown statuses pass through untouched —
@@ -122,9 +128,9 @@ func LoadMeta() ([]ToolMeta, error) {
 	// that edits a note or cycles a status triggers — makes it permanent. Stash
 	// the pre-migration file once so the dropped tags stay recoverable.
 	if droppedTags {
-		backupMeta(path, data)
+		backupMeta(path, state.data)
 	}
-	return meta, nil
+	return meta, state, nil
 }
 
 // backupMeta writes the pre-migration meta.yaml next to the original as
@@ -134,35 +140,9 @@ func LoadMeta() ([]ToolMeta, error) {
 // later (already migrated) loads.
 func backupMeta(path string, data []byte) {
 	bak := path + ".bak"
-	if err := os.WriteFile(bak, data, 0644); err != nil {
+	if err := saveMigrationCopy(bak, data); err != nil {
 		logx.Errorf("loader.LoadMeta: tag migration backup %s: %v", bak, err)
 	}
-}
-
-// SaveMeta writes meta.yaml atomically: the data lands in a temp file in the
-// same directory first, then rename replaces the old file in one step, so a
-// crash mid-write can never leave a truncated meta.yaml behind.
-func SaveMeta(meta []ToolMeta) error {
-	path := MetaPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		logx.Errorf("loader.SaveMeta: mkdir %s: %v", filepath.Dir(path), err)
-		return err
-	}
-	data, err := yaml.Marshal(meta)
-	if err != nil {
-		logx.Errorf("loader.SaveMeta: marshal: %v", err)
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		logx.Errorf("loader.SaveMeta: write %s: %v", tmp, err)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		logx.Errorf("loader.SaveMeta: rename %s -> %s: %v", tmp, path, err)
-		return err
-	}
-	return nil
 }
 
 func FindMeta(meta []ToolMeta, name string) *ToolMeta {

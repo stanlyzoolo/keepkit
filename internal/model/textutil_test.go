@@ -428,7 +428,7 @@ func TestFormatElapsed(t *testing.T) {
 	}
 }
 
-// TestUpdateVerifyLine: the four results of the post-update re-detect. The
+// TestUpdateVerifyLine: the results of the post-update re-detect. The
 // "still" row is the one the whole second phase exists for — a manager that
 // exits zero having changed nothing is invisible in every other signal.
 func TestUpdateVerifyLine(t *testing.T) {
@@ -436,6 +436,7 @@ func TestUpdateVerifyLine(t *testing.T) {
 		name     string
 		was, now string
 		present  bool
+		imported bool
 		want     string
 		wantKind outcomeKind
 	}{
@@ -453,7 +454,7 @@ func TestUpdateVerifyLine(t *testing.T) {
 		},
 		{
 			name: "installed but will not name a version", was: "10.2.0", now: "", present: true,
-			want: "✓ fd  installed", wantKind: outcomeOk,
+			want: "⚠ fd  installed · version unknown", wantKind: outcomeWarn,
 		},
 		{
 			name: "nothing was installed before", was: "", now: "10.3.0", present: true,
@@ -464,13 +465,29 @@ func TestUpdateVerifyLine(t *testing.T) {
 			want: "✓ fd  v10.2.0 → v10.3.0", wantKind: outcomeOk,
 		},
 		{
-			name: "a non-semver version passes through", was: "nightly", now: "cli-2.0", present: true,
-			want: "✓ fd  nightly → cli-2.0", wantKind: outcomeOk,
+			name: "a non-semver version cannot verify an upgrade", was: "nightly", now: "cli-2.0", present: true,
+			want: "⚠ fd  cannot verify cli-2.0", wantKind: outcomeWarn,
+		},
+		{
+			name: "saved install disappeared", imported: true,
+			want: "✕ fd  saved installation unavailable", wantKind: outcomeBad,
+		},
+		{
+			name: "equivalent versions", was: "1.2.0", now: "v1.2.0", present: true,
+			want: "⚠ fd  still v1.2.0", wantKind: outcomeWarn,
+		},
+		{
+			name: "downgrade", was: "1.2.0", now: "1.1.0", present: true,
+			want: "✕ fd  downgraded v1.2.0 → v1.1.0", wantKind: outcomeBad,
+		},
+		{
+			name: "unknown baseline", was: "nightly", now: "1.2.0", present: true,
+			want: "⚠ fd  cannot compare nightly → v1.2.0", wantKind: outcomeWarn,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, kind := updateVerifyLine("fd", tt.was, tt.now, tt.present)
+			got, kind := updateVerifyLine(updateOutcome{tool: "fd", was: tt.was, now: tt.now, nowPresent: tt.present, imported: tt.imported})
 			if got != tt.want {
 				t.Errorf("text = %q, want %q", got, tt.want)
 			}

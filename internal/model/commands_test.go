@@ -183,7 +183,7 @@ func updateDoneModel(t *testing.T) Model {
 }
 
 // TestUpdateDoneSuccess: a successful updateDoneMsg clears updatingFor, sets the
-// "updated <name>" status and returns a command that re-detects the installed
+// "verifying <name>" status and returns a command that re-detects the installed
 // version (installedMsg for the same tool).
 func TestUpdateDoneSuccess(t *testing.T) {
 	shrinkStatusTTL(t)
@@ -193,8 +193,8 @@ func TestUpdateDoneSuccess(t *testing.T) {
 	if m2.updatingFor != "" {
 		t.Errorf("updatingFor = %q, want empty after done", m2.updatingFor)
 	}
-	if m2.statusMsg != "updated rg" {
-		t.Errorf("statusMsg = %q, want %q", m2.statusMsg, "updated rg")
+	if m2.statusMsg != "verifying rg…" {
+		t.Errorf("statusMsg = %q, want %q", m2.statusMsg, "verifying rg…")
 	}
 	if cmd == nil {
 		t.Fatal("want a re-fetch command (batched with the status tick), got nil")
@@ -515,7 +515,7 @@ func TestInitFetchesReadmeForSelected(t *testing.T) {
 	if !ok {
 		t.Fatal("Init must batch several commands")
 	}
-	msg, ok := batch[len(batch)-1]().(readmeMsg)
+	msg, ok := batch[len(batch)-1]().(entryResult).msg.(readmeMsg)
 	if !ok {
 		t.Fatalf("last Init command yielded %T, want readmeMsg", msg)
 	}

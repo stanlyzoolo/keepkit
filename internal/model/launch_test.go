@@ -198,7 +198,7 @@ func TestRunInputDispatchAdapter(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("cmd = nil, want the adapter dispatch")
 	}
-	msg, ok := cmd().(launchDoneMsg)
+	msg, ok := cmd().(entryResult).msg.(launchDoneMsg)
 	if !ok {
 		t.Fatalf("unexpected msg type %T, want launchDoneMsg", msg)
 	}

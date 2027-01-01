@@ -124,7 +124,7 @@ func runTUI() {
 	ver := buildVersion()
 	logx.SetHeader(fmt.Sprintf("keepkit %s %s/%s", ver, runtime.GOOS, runtime.GOARCH))
 
-	meta, err := loader.LoadMeta()
+	meta, tracker, err := openTrackerForTUI()
 	if err != nil {
 		logx.Errorf("loader.LoadMeta: %v", err)
 		fmt.Fprintf(os.Stderr, "error loading tools: %v\n", err)
@@ -135,9 +135,9 @@ func runTUI() {
 		ver, runtime.GOOS, runtime.GOARCH, len(meta), verpkg.TokenSource()))
 
 	p := tea.NewProgram(
-		newRootModel(meta, ver),
+		newRootModel(meta, ver).WithTracker(tracker).WithRoundedButtons(os.Getenv("TERM_PROGRAM") == "agterm" && os.Getenv("TMUX") == "" && os.Getenv("STY") == ""),
 		tea.WithAltScreen(),
-		tea.WithMouseCellMotion(),
+		tea.WithMouseAllMotion(),
 	)
 	final, err := p.Run()
 	if err != nil {
@@ -163,7 +163,13 @@ func runTUI() {
 // it would leave the self-update feature silently dead in every shipped binary,
 // which is exactly what TestNewRootModelInjectsAppVersion is there to catch.
 func newRootModel(meta []loader.ToolMeta, ver string) model.Model {
-	return model.New(meta).WithAppVersion(ver)
+	m := model.New(meta).WithAppVersion(ver)
+	if len(meta) == 0 {
+		if _, err := os.Stat(loader.MetaPath()); os.IsNotExist(err) {
+			return m.WithFirstRun()
+		}
+	}
+	return m
 }
 
 // restarter is the one thing runTUI reads off the model p.Run() returns. It is

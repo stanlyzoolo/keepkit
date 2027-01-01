@@ -49,6 +49,7 @@ type VersionInfo struct {
 // activity so the installed version renders immediately, without waiting on
 // GitHub.
 type installedMsg struct {
+	epoch     uint64
 	toolName  string
 	installed string
 	present   bool
@@ -70,6 +71,7 @@ type remoteMsg struct {
 	// a repo with no releases settles the tool with a nil err, and a pass that
 	// served a stale card under a rate limit settles nothing while carrying one.
 	conclusive bool
+	partial    bool
 }
 
 // rateMsg carries a rate-limit snapshot fetched from GET /rate_limit, which
@@ -164,12 +166,12 @@ const selfToolName = "keepkit"
 //
 //	selfNone         no newer release known — no banner at all
 //	selfOffered      full banner: "keepkit <v> available — [U] update  [X] dismiss"
-//	selfDismissed    folded to a compact "[U] update" cell beside the version
+//	selfDismissed    folded to a compact "[U] update keepkit" cell
 //	selfUpdated      full banner: "keepkit updated — [U] restart  [X] later"
-//	selfUpdatedLater folded to a compact "[U] restart" cell
+//	selfUpdatedLater folded to a compact "[U] restart keepkit" cell
 //
 // Six sites switch on it — [U] (selfUpdateKey), [X], selfBannerCells,
-// selfCompactCell, selfUpdateAvailable (the ↑ on the status bar's version cell)
+// selfCompactCell, selfUpdateAvailable (the ↑ on the toolbar's version cell)
 // and the [?] Self group — and .golangci.yml carries no exhaustiveness linter,
 // so a seventh member would compile while silently missing some of them. Every
 // one of those switches therefore enumerates the whole enum and ends in a
@@ -196,7 +198,7 @@ type selfCheckMsg struct {
 	err    error
 }
 
-// updateDetectedMsg carries the result of updater.Detect for a tool, run in a
+// updateDetectedMsg carries the result of updater.Prepare for a tool, run in a
 // tea.Cmd because detection spawns subprocesses (go version -m, cargo install
 // --list) and must never run on the Update thread. The handler enters the
 // confirm mode on success and shows a hint on ErrUnknownManager.
@@ -260,11 +262,19 @@ type updateOutcome struct {
 	verified      bool   // the post-update re-detect landed
 	was, now      string // installed version before / after
 	nowPresent    bool
+	imported      bool
+	verifySeq     int // Helpbar message awaiting this probe, zero for batch and self updates.
 }
 
 type Model struct {
+	tracker             loader.Tracker
+	saveProblem         string
+	background          *backgroundChecks
+	roundedButtons      bool
 	tools               []loader.Tool
 	versions            map[string]VersionInfo
+	installEpoch        map[string]uint64
+	entryEpoch          map[string]uint64
 	repoStatus          map[string]string
 	repoCards           map[string]version.RepoCard
 	changelogData       map[string]changelogMsg
@@ -354,6 +364,8 @@ type Model struct {
 	// again (the buffer survives until the next update starts). updateOutcome is
 	// that session's terminal state, rendered as a block under the buffer; it is
 	// reset with the buffer, so the two can never describe different sessions.
+	batch         updateBatch
+	setup         *onboarding
 	updatingFor   string
 	updatePlan    updater.Plan
 	updateTarget  string
@@ -448,6 +460,7 @@ type Model struct {
 	// token validates — nothing settled under the old credential is settled
 	// under the new one.
 	remoteAnswered map[string]bool
+	releaseIssues  map[string]releaseIssue
 	// readmeRender memoizes the last glamour render (see readme.go).
 	readmeRender readmeRenderCache
 	// changelogRender memoizes the last release-notes markdown conversion
@@ -492,7 +505,15 @@ type Model struct {
 	// model a different ui.Styles re-colors the entire UI, and nothing else has
 	// to know. A pointer because renderers are value receivers and a frame
 	// reads it dozens of times.
-	styles *ui.Styles
+	styles                    *ui.Styles
+	themeIndex, previousTheme int
+	hovered, pressed          string
+}
+
+// WithRoundedButtons enables cell-sized graphics on terminals with Kitty graphics support.
+func (m Model) WithRoundedButtons(enabled bool) Model {
+	m.roundedButtons = enabled
+	return m
 }
 
 // sty returns the model's styles, falling back to the default theme when it has
@@ -539,14 +560,17 @@ func New(meta []loader.ToolMeta) Model {
 	tki.EchoMode = textinput.EchoPassword
 	tki.EchoCharacter = '•'
 
-	styles := ui.NewStyles(ui.Default)
+	themeIndex := ui.PresetIndex(loader.LoadTheme())
+	styles := ui.NewStyles(ui.Presets[themeIndex].Theme)
 
 	sp := spinner.New()
 	sp.Spinner = spinner.MiniDot
 	sp.Style = styles.Accent
 
 	m := Model{
+		background:      newBackgroundChecks(),
 		styles:          styles,
+		themeIndex:      themeIndex,
 		tools:           loader.ToolsFromMeta(meta),
 		versions:        make(map[string]VersionInfo),
 		repoStatus:      make(map[string]string),
@@ -780,9 +804,9 @@ func (m *Model) startToolUpdate() tea.Cmd {
 		return nil
 	}
 	if !m.hasUpdate(t.Name) {
-		return m.setStatus("no update available for " + t.Name)
+		return m.setDiagnostic(m.updateHint(t))
 	}
-	return detectUpdateCmd(t, false)
+	return m.entryCmd(t.Name, detectUpdateCmd(t, false))
 }
 
 // dismissSelfLog releases a *completed* self-update log's claim on panel [3],
@@ -889,12 +913,14 @@ func (m Model) acceptsUpdateDetect(msg updateDetectedMsg) bool {
 // The update argv never carries the token and msg.err is an exec/exit error, so
 // the log line stays token-free.
 func (m *Model) recordUpdateOutcome(msg updateDoneMsg) {
+	tool, _ := m.toolByName(msg.tool)
 	m.updateOutcome = updateOutcome{
-		tool:    msg.tool,
-		manager: m.updatePlan.Manager,
-		elapsed: msg.elapsed,
-		err:     msg.err,
-		was:     m.versions[msg.tool].Installed,
+		imported: tool.Install != nil,
+		tool:     msg.tool,
+		manager:  m.updatePlan.Manager,
+		elapsed:  msg.elapsed,
+		err:      msg.err,
+		was:      m.versions[msg.tool].Installed,
 	}
 	if m.showsUpdateLog() {
 		m.setHelpContent()
@@ -909,8 +935,58 @@ func (m *Model) recordUpdateOutcome(msg updateDoneMsg) {
 		msg.tool, m.updatePlan.Manager, msg.err, tailLines(m.updateLog, 5))
 }
 
+// mergeInstalled refreshes the list and the selected card after a local probe.
+func (m *Model) mergeInstalled(msg installedMsg) {
+	// A version merge can flip hasUpdate and reorder the grouped list, so
+	// capture the selected tool by name before the merge and remap the
+	// cursor onto its new row after — the selection follows the tool, not
+	// the index. No auto-fetch (don't route through selectMeta).
+	prev, hasSel := m.selectedMeta()
+	hadUpdate := m.hasUpdate(msg.toolName)
+	info := m.versions[msg.toolName]
+	versionChanged := info.Installed != msg.installed
+	info.Installed = msg.installed
+	info.InstalledKnown = true
+	info.InstalledPresent = msg.present
+	m.versions[msg.toolName] = info
+	reordered := hadUpdate != m.hasUpdate(msg.toolName)
+	if hasSel && reordered {
+		m.metaSelected = m.indexOfMeta(prev.Name)
+	}
+	// Phase 2 of a finished update: this is the re-detect its success path
+	// fired, and the only thing that knows whether the version actually moved
+	// — a manager can exit zero having done nothing. Guarded on the outcome's
+	// own name and on not being answered yet, since this handler fires for
+	// every tracked tool at startup and again on any [r] refresh.
+	//
+	// Strictly *after* the cursor remap above: showsUpdateLog() asks
+	// selectedMeta(), which reads metaSelected against filteredMeta() — and the
+	// merge two lines up is exactly what flips hasUpdate and re-partitions that
+	// list. Evaluated before the remap, the stale index names a different tool,
+	// so the panel repaint is skipped for the tool that just updated (it leaves
+	// the top partition) or fires for one merely sitting at its old row.
+	if m.updateOutcome.tool == msg.toolName && !m.updateOutcome.verified {
+		m.updateOutcome.verified = true
+		m.updateOutcome.now = msg.installed
+		m.updateOutcome.nowPresent = msg.present
+		if m.showsUpdateLog() {
+			m.setHelpContent()
+			m.helpViewport.GotoBottom()
+		}
+	}
+	if versionChanged || reordered {
+		m.setToolsContent()
+	}
+	if hasSel && prev.Name == msg.toolName {
+		m.briefViewport.SetContent(m.renderCard())
+	}
+}
+
 func (m Model) Init() tea.Cmd {
-	cmds := make([]tea.Cmd, 0, len(m.tools)*2+1)
+	if m.setup != nil {
+		return m.setup.scanCmd()
+	}
+	var cmds []tea.Cmd
 	// Seed the rate-limit signal up front; on warm-cache starts remote fetches
 	// make no request, so this is the only observation that populates m.rate.
 	cmds = append(cmds, fetchRateCmd())
@@ -920,12 +996,11 @@ func (m Model) Init() tea.Cmd {
 	if m.selfCheckEnabled() {
 		cmds = append(cmds, selfCheckCmd())
 	}
-	for _, t := range m.tools {
-		cmds = append(cmds, fetchInstalledCmd(t))
-		if t.GitHub != "" {
-			cmds = append(cmds, fetchRemoteCmd(t))
-		}
+	// The initial selection may differ from the first metadata row.
+	if selected, ok := m.selectedTool(); ok {
+		cmds = append(cmds, m.queueTools([]loader.Tool{selected})...)
 	}
+	cmds = append(cmds, m.queueTools(m.tools)...)
 	if m.mode == modeSearch {
 		cmds = append(cmds, textinput.Blink)
 	}
@@ -936,18 +1011,18 @@ func (m Model) Init() tea.Cmd {
 	if mt, ok := m.selectedMeta(); ok && m.helpMode == helpModeHelp {
 		cached := m.helpCache[mt.Name]
 		if cached[helpModeHelp] == "" {
-			cmds = append(cmds, fetchHelpCmd(mt.Name, helpModeHelp))
+			cmds = append(cmds, m.entryCmd(mt.Name, helpForTool(mt, helpModeHelp)))
 		}
 	}
 	if t, ok := m.selectedTool(); ok && t.GitHub != "" {
-		cmds = append(cmds, fetchChangelogCmd(t.GitHub, t.Name))
+		cmds = append(cmds, m.checks().notes.schedule(t.Name, fetchChangelogCmd(t.GitHub, t.Name), true))
 		// Startup fires the panel-[3] sources directly rather than through
 		// autoFetchCmdsForSelected, so the README needs its own seed — otherwise
 		// the default readme panel shows a placeholder until the selection moves.
 		// The mark reaches the model Bubble Tea keeps even though Init's receiver
 		// is a copy: a map header points at the same table.
 		m.markReadmeLoading(t.Name)
-		cmds = append(cmds, fetchReadmeCmd(t.GitHub, t.Name))
+		cmds = append(cmds, m.entryCmd(t.Name, fetchReadmeCmd(t.GitHub, t.Name)))
 	}
 	return tea.Batch(cmds...)
 }
@@ -955,64 +1030,81 @@ func (m Model) Init() tea.Cmd {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	defer logx.Recover("model.Update")
 
+	if result, ok := msg.(entryResult); ok {
+		if m.entryEpoch[result.name] != result.epoch {
+			return m, nil
+		}
+		msg = result.msg
+	}
+
 	var cmd tea.Cmd
 
 	switch msg := msg.(type) {
+	case checkDone:
+		return m.finishCheck(msg)
+	case inventoryMsg:
+		if m.setup != nil && msg.owner == m.setup {
+			m.setup.receive(msg.sources, m.meta)
+		}
+		return m, nil
 	case tea.MouseMsg:
-		return m.handleMouse(msg)
+		if m.mode == modeDiscover {
+			cmd = m.setupMouse(msg)
+			return flushPendingLaunch(m, cmd)
+		}
+		next, cmd, handled := m.buttonMouse(msg)
+		if handled {
+			return next, cmd
+		}
+		return next.handleMouse(msg)
 
 	case installedMsg:
-		// A version merge can flip hasUpdate and reorder the grouped list, so
-		// capture the selected tool by name before the merge and remap the
-		// cursor onto its new row after — the selection follows the tool, not
-		// the index. No auto-fetch (don't route through selectMeta).
-		prev, hasSel := m.selectedMeta()
-		info := m.versions[msg.toolName]
-		info.Installed = msg.installed
-		info.InstalledKnown = true
-		info.InstalledPresent = msg.present
-		m.versions[msg.toolName] = info
-		if hasSel {
-			m.metaSelected = m.indexOfMeta(prev.Name)
+		// A refresh begun before the command must not overwrite its result.
+		// The batch uses its own post-command probe for the active tool.
+		if msg.epoch != m.installEpoch[msg.toolName] || (m.batch.active() && msg.toolName == m.updateLogFor) {
+			return m, nil
 		}
-		// Phase 2 of a finished update: this is the re-detect its success path
-		// fired, and the only thing that knows whether the version actually moved
-		// — a manager can exit zero having done nothing. Guarded on the outcome's
-		// own name and on not being answered yet, since this handler fires for
-		// every tracked tool at startup and again on any [r] refresh.
-		//
-		// Strictly *after* the cursor remap above: showsUpdateLog() asks
-		// selectedMeta(), which reads metaSelected against filteredMeta() — and the
-		// merge two lines up is exactly what flips hasUpdate and re-partitions that
-		// list. Evaluated before the remap, the stale index names a different tool,
-		// so the panel repaint is skipped for the tool that just updated (it leaves
-		// the top partition) or fires for one merely sitting at its old row.
-		if m.updateOutcome.tool == msg.toolName && !m.updateOutcome.verified {
-			m.updateOutcome.verified = true
-			m.updateOutcome.now = msg.installed
-			m.updateOutcome.nowPresent = msg.present
-			if m.showsUpdateLog() {
-				m.setHelpContent()
-				m.helpViewport.GotoBottom()
+		// The result can replace only its own pending message. A keypress,
+		// expiry or newer status leaves verification in the log alone.
+		o := m.updateOutcome
+		m.mergeInstalled(msg)
+		if o.tool == msg.toolName && !o.verified && o.verifySeq != 0 && o.verifySeq == m.statusSeq && m.statusMsg != "" {
+			text, kind := updateVerifyLine(m.updateOutcome)
+			if kind == outcomeOk {
+				cmd = m.setStatus(text)
+			} else {
+				cmd = m.setDiagnostic(text)
 			}
 		}
-		m.setToolsContent()
-		m.briefViewport.SetContent(m.renderCard())
-		return m, nil
+		return m, cmd
+
+	case batchPlanMsg:
+		cmd = m.acceptBatchPlan(msg)
+		return m, cmd
+
+	case batchVerifiedMsg:
+		cmd = m.acceptBatchVerification(msg)
+		return m, cmd
 
 	case changelogMsg:
 		if msg.toolName == m.changelogLoadingFor {
 			m.changelogLoadingFor = ""
 		}
-		m.changelogData[msg.toolName] = msg
-		m.briefViewport.SetContent(m.renderCard())
+		// If the disk cache is unavailable we can still use the session's
+		// release notes. buildCard checks the tag against the visible version.
+		if prev := m.changelogData[msg.toolName]; msg.err == nil || prev.body == "" {
+			m.changelogData[msg.toolName] = msg
+		}
+		if t, ok := m.selectedMeta(); ok && t.Name == msg.toolName {
+			m.briefViewport.SetContent(m.renderCard())
+		}
 		return m, nil
 
 	case readmeMsg:
 		delete(m.readmeLoading, msg.toolName)
 		// Known-content-wins merge, like the repo cards: a later failure (rate
 		// limit, network) must not blank a README that was already fetched.
-		if msg.err != nil && msg.content == "" {
+		if msg.err != nil && !errors.Is(msg.err, version.ErrNoReadme) && msg.content == "" {
 			if prev, ok := m.readmeData[msg.toolName]; ok && prev.content != "" {
 				prev.err = msg.err
 				m.readmeData[msg.toolName] = prev
@@ -1028,10 +1120,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case remoteMsg:
+		m.rememberReleaseIssue(msg)
 		// Capture the selected tool by name before any merge: a fresh Latest can
 		// flip hasUpdate and reorder the grouped list, so the cursor must follow
 		// the tool, not the row index (remapped below, no auto-fetch).
 		prev, hasSel := m.selectedMeta()
+		hadUpdate := m.hasUpdate(msg.toolName)
 		// Merge the rate snapshot without clobbering a known value with an
 		// unknown one (cache-hit remote fetches make no request, so carry
 		// Known==false).
@@ -1042,11 +1136,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// carried usable cache values: a fresh tag from a partial fetch, or the
 		// stale card kept on a total failure. In those cases render the data so
 		// known tags/cards survive the outage.
-		hasData := msg.latest != "" || msg.card.About != ""
-		// Only a pass the version layer calls conclusive is an answer: it stamped
-		// (or found) a fresh cache entry. A rate-limited pass may still have
-		// rendered a stale card below, and a total or partial failure arrives
-		// with a nil error — both must stay retryable.
+		hasData := msg.latest != "" || msg.card.About != "" || msg.card.RepoStatus != "" || msg.card.Stars > 0
+		// Only a conclusive answer settles this tool. An error can still
+		// carry a complete cached card or one fresh group of fields.
 		if msg.conclusive {
 			if m.remoteAnswered == nil {
 				m.remoteAnswered = make(map[string]bool)
@@ -1061,29 +1153,50 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// from the cache — the tool went blank for a failure it survived.
 		case hasData || msg.err == nil:
 			info := m.versions[msg.toolName]
+			// Disk cache may be absent or older than the session. Preserve
+			// complete groups of fields when one endpoint is unavailable.
+			if msg.err != nil {
+				prev := m.repoCards[msg.toolName]
+				if msg.latest == "" {
+					msg.latest = info.Latest
+					msg.card.Latest = info.Latest
+					msg.card.Body, msg.card.HtmlUrl, msg.card.PublishedAt = prev.Body, prev.HtmlUrl, prev.PublishedAt
+				}
+				if msg.card.RepoStatus == "" && msg.card.About == "" && msg.card.Stars == 0 {
+					msg.card.About, msg.card.Stars, msg.card.RepoStatus = prev.About, prev.Stars, prev.RepoStatus
+				}
+				if msg.card.Languages == nil {
+					msg.card.Languages = prev.Languages
+				}
+			}
 			info.Latest = msg.latest
 			m.versions[msg.toolName] = info
 			if msg.repoStatus != "" {
 				m.repoStatus[msg.toolName] = msg.repoStatus
 			}
 			m.repoCards[msg.toolName] = msg.card
-			if hasSel {
-				m.metaSelected = m.indexOfMeta(prev.Name)
+			// Tools displays the installed version and an update marker.
+			// A new remote tag only changes this list if the marker flips.
+			if hadUpdate != m.hasUpdate(msg.toolName) {
+				if hasSel {
+					m.metaSelected = m.indexOfMeta(prev.Name)
+				}
+				m.setToolsContent()
 			}
-			m.setToolsContent()
-			m.briefViewport.SetContent(m.renderCard())
 		case msg.repoStatus == "rate-limited":
 			// Rate-limited with no card to show: mark the tool so the card can
 			// render "rate limited — press a" instead of a bare failure.
 			m.repoStatus[msg.toolName] = "rate-limited"
+		}
+		// Drop the spinner before painting the selected card, once.
+		refresh := msg.toolName == m.refreshingFor
+		if refresh {
+			m.refreshingFor = ""
+		}
+		if hasSel && prev.Name == msg.toolName {
 			m.briefViewport.SetContent(m.renderCard())
 		}
-		// A refresh's repo pass has landed (success or error): clear the flag so
-		// the card title drops the "refreshing … data" status back to name+about.
-		// This also halts the tick loop.
-		if msg.toolName == m.refreshingFor {
-			m.refreshingFor = ""
-			m.briefViewport.SetContent(m.renderCard())
+		if refresh {
 			// [r] used to answer nothing at all: success, a rate limit, a 401, a
 			// timeout and a dropped connection were one gesture — the spinner
 			// turns, the card does not change. A failed pass says why; a pass
@@ -1099,7 +1212,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// just watched update. Every path that actually failed to fetch now
 			// carries a named error (see version.pickFetchErr).
 			if msg.err != nil {
-				return m, m.setStatus(refreshFailedStatus(msg.err))
+				return m, m.setDiagnostic(refreshFailedStatus(msg.err))
 			}
 		}
 		return m, nil
@@ -1201,7 +1314,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// stamps CheckedAt) and that is exactly what makes the refetch worth
 		// doing. The new token is what pays for it: the limit is 5000/h from here
 		// on, not the 60 the session was running at.
+		// Discard pending work under the old credential. Active jobs still
+		// occupy their slots, and their late results will be ignored.
+		remote := &m.checks().remote
+		clear(remote.jobs)
+		remote.waiting = nil
 		clear(m.remoteAnswered)
+		clear(m.releaseIssues)
 		// autoFetchCmdsForSelected refreshes the selected tool's other sources
 		// (changelog, installed, README) and dispatches its repo pass too, but
 		// only when needsRemote says so — which after the clear above is true for
@@ -1216,7 +1335,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds := []tea.Cmd{m.autoFetchCmdsForSelected()}
 		for _, t := range m.tools {
 			if t.GitHub != "" && t.Name != queued {
-				cmds = append(cmds, fetchRemoteCmd(t))
+				cmds = append(cmds, remote.schedule(t.Name, fetchRemoteCmd(t), false))
 			}
 		}
 		return m, tea.Batch(cmds...)
@@ -1256,6 +1375,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.pendingLaunchName = msg.toolName
 				m.pendingLaunchCommand = msg.command
 				return m, nil
+			}
+			if !m.launchAvailable(msg.toolName) {
+				return m, m.setStatus("No executable for this installation")
 			}
 			return m, tea.Batch(
 				m.setStatus(launchFallbackStatus(msg.toolName)),
@@ -1324,11 +1446,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// isSelfUpdate). msg.self keeps the one meaning only it has — "no
 				// selection to match" — in acceptsUpdateDetect.
 				if m.isSelfUpdate(msg.tool) {
-					return m, m.setStatus("no known updater for " + selfToolName + " — update manually")
+					return m, m.setDiagnostic("no known updater for " + selfToolName + " — update manually")
 				}
-				return m, m.setStatus("no known updater for " + msg.tool + " — set update_cmd or [o] releases")
+				return m, m.setDiagnostic("no known updater for " + msg.tool + " — set update_cmd or [o] releases")
 			}
-			return m, m.setStatus("update detect failed: " + msg.err.Error())
+			hint := "update detect failed: " + msg.err.Error()
+			if lipgloss.Width(hint) > m.width-2 {
+				hint = msg.err.Error()
+			}
+			return m, m.setDiagnostic(hint)
+		}
+		if !msg.self && !msg.plan.MatchesInstalled(m.versions[msg.tool].Installed) {
+			return m, m.setDiagnostic("version changed · [r] refresh before updating")
 		}
 		m.updatePlan = msg.plan
 		m.updateTarget = msg.tool
@@ -1364,6 +1493,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitForChunkCmd(msg.tool, msg.ch)
 
 	case updateDoneMsg:
+		if m.mode == modeBatch {
+			cmd = m.batchCommandDone(msg)
+			return m, cmd
+		}
 		// The update subprocess finished. Clear the guard regardless of outcome
 		// so a new update can start and the spinner.TickMsg loop stops
 		// rescheduling itself; the live log in [3] survives until the next
@@ -1399,7 +1532,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// check, a check that said "not newer", or enter in [2] on a tracked
 				// row), and it replaced a pending [U] restart from an earlier
 				// successful update with that same empty banner.
-				return m, m.setStatus("update failed — see [3]")
+				return m, m.setDiagnostic("update failed — see [3]")
 			}
 			m.selfState = selfUpdated
 			statusCmd := m.setStatus("updated " + selfToolName)
@@ -1407,7 +1540,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// only a tracked keepkit has a card and a ↑ marker for the re-detect
 			// to update.
 			if t, tracked := m.toolByName(msg.tool); tracked {
-				return m, tea.Batch(statusCmd, fetchInstalledCmd(t))
+				return m, tea.Batch(statusCmd, m.fetchInstalledCmd(t))
 			}
 			return m, statusCmd
 		}
@@ -1419,16 +1552,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
-			statusCmd := m.setStatus("update failed — see [3]")
+			statusCmd := m.setDiagnostic("update failed — see [3]")
 			m.briefViewport.SetContent(m.renderCard())
 			return m, statusCmd
 		}
-		// Success: re-detect the installed version. The installedMsg merge flips
-		// hasUpdate off, moves the tool out of the update group and remaps the
-		// cursor by name, so no extra bookkeeping is needed here.
-		statusCmd := m.setStatus("updated " + msg.tool)
+		// A zero exit still needs a local probe. The manager may have done
+		// nothing or installed a version older than the one we started with.
+		statusCmd := m.setDiagnostic("verifying " + msg.tool + "…")
+		m.updateOutcome.verifySeq = m.statusSeq
 		m.briefViewport.SetContent(m.renderCard())
-		return m, tea.Batch(statusCmd, fetchInstalledCmd(t))
+		return m, tea.Batch(statusCmd, m.fetchInstalledCmd(t))
 
 	case statusExpiredMsg:
 		// Retire a transient status only if it is still the current one: a stale
@@ -1440,13 +1573,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.WindowSizeMsg:
+		m.hovered, m.pressed = "", ""
 		m.width = msg.Width
 		m.height = msg.Height
 		m.applyLayout()
 		return m, nil
 
 	case tea.KeyMsg:
+		m.hovered, m.pressed = "", ""
 		m.statusMsg = ""
+		m.saveProblem = ""
 		// Any keystroke abandons an in-flight mouse drag: a release is not
 		// always delivered (the button can be let go over another window), and a
 		// key must never act on content still wearing the selection highlight.
@@ -1459,6 +1595,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// see the pendingLaunchName field doc. While the mode stays open the
 		// wrapper is a no-op.
 		switch m.mode {
+		case modeDiscover:
+			cmd = m.setupKey(msg)
+			return flushPendingLaunch(m, cmd)
 		case modeEditNote:
 			return flushPendingLaunch(m.updateNoteEdit(msg))
 		case modeEditTags:
@@ -1475,6 +1614,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return flushPendingLaunch(m.updateConfirmUpdate(msg))
 		case modeAPIStatus, modeTokenInput:
 			return flushPendingLaunch(m.updateAPIStatus(msg))
+		case modeTheme:
+			cmd = m.themeKey(msg.String())
+			return flushPendingLaunch(m, cmd)
+		case modeBatch:
+			cmd = m.batchKey(msg.String())
+			return flushPendingLaunch(m, cmd)
 		case modeHotkeys:
 			return flushPendingLaunch(m.updateHotkeys(msg))
 		}
@@ -1750,11 +1895,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// (else the tool name), cursor at the end. An empty list is a no-op.
 			if m.focus == focusTools {
 				if mt, ok := m.selectedMeta(); ok {
-					m.mode = modeRunInput
 					prefill := m.lastRun[mt.Name]
-					if prefill == "" {
+					if mt.Install != nil {
+						it, ok := mt.Install.Current()
+						if !ok || it.Path == "" {
+							return m, m.setStatus("No executable for this installation")
+						}
+						if prefill == "" {
+							prefill = launchPath(it.Path)
+						}
+					} else if prefill == "" {
 						prefill = mt.Name
 					}
+					m.mode = modeRunInput
 					m.runInput.SetValue(prefill)
 					m.runInput.CursorEnd()
 					m.runInput.Focus()
@@ -1831,6 +1984,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// keys of their own (# tags, enter update) and freed all three to mean
 		// one thing everywhere, which is what lets the bar carry a single
 		// focus-independent list instead of three per-focus ones.
+		case "d":
+			if m.updatingFor != "" {
+				cmd = m.setStatus(updateBusyStatus)
+				return m, cmd
+			}
+			m.openDiscovery(false)
+			return m, m.setup.scanCmd()
 		case "t":
 			m.mode = modeTrack
 			m.trackInput.SetValue("")
@@ -1902,12 +2062,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.focus == focusBrief {
 				if mt, ok := m.selectedMeta(); ok {
 					mt.Status = loader.NextStatus(mt.Status)
-					m.meta = loader.UpsertMeta(m.meta, mt)
-					loader.SaveMeta(m.meta) //nolint:errcheck
+					if !m.saveEntry(mt) {
+						return m, nil
+					}
 					m.briefViewport.SetContent(m.renderCard())
 					return m, nil
 				}
 			}
+
+		case "4":
+			cmd = m.openUpdates()
+			return m, cmd
+		case "T":
+			m.openThemes()
+			return m, nil
 
 		case "a":
 			// Open the API-status overlay and refresh the rate numbers on demand
@@ -1955,11 +2123,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) selectedMeta() (loader.ToolMeta, bool) {
-	filtered := m.filteredMeta()
+	filtered := m.searchMatches()
 	if m.metaSelected < 0 || m.metaSelected >= len(filtered) {
 		return loader.ToolMeta{}, false
 	}
-	return filtered[m.metaSelected], true
+	return filtered[m.metaSelected].meta, true
 }
 
 func (m Model) selectedTool() (loader.Tool, bool) {
@@ -2043,39 +2211,35 @@ func (m Model) searchMatches() []searchMatch {
 		return m.groupMatchesByTag(out)
 	}
 
-	// Stable two-pass partition: updatable rows first, the rest after, each
-	// group keeping its relative (meta.yaml) order. The predicate is exactly
-	// hasUpdate — the same one that renders the ` ↑` suffix, so the group and
-	// the suffix can never disagree.
+	// Keep each partition stable and compare each version pair only once.
+	// Reuse the consumed part of out for tools without an update.
 	grouped := make([]searchMatch, 0, len(out))
+	rest := out[:0]
 	for _, sm := range out {
 		if m.hasUpdate(sm.meta.Name) {
 			grouped = append(grouped, sm)
+		} else {
+			rest = append(rest, sm)
 		}
 	}
-	for _, sm := range out {
-		if !m.hasUpdate(sm.meta.Name) {
-			grouped = append(grouped, sm)
-		}
-	}
-	return grouped
+	return append(grouped, rest...)
 }
 
-// setStatus shows a transient status message and returns the tick that retires
-// it after statusMsgTTL. Every transient assignment site routes through here (in
-// flight statuses like "launching …" stay direct assignments — they must not
-// vanish mid-flight). The returned Cmd must be batched into whatever the caller
-// already returns. The closure captures the sequence number by value and reads
-// no model state: reading m.statusSeq at fire time would both defeat the
-// generation guard and race Update's mutations under -race (the Cmd runs in a
-// goroutine).
 func (m *Model) setStatus(s string) tea.Cmd {
-	m.statusSeq++
-	m.statusMsg = s
+	return m.setStatusFor(s, statusMsgTTL)
+}
+
+// Leave time to read corrective steps. Any key still dismisses the hint.
+func (m *Model) setDiagnostic(s string) tea.Cmd {
+	return m.setStatusFor(s, 4*statusMsgTTL)
+}
+
+// Capture the sequence on the update thread. The timer never reads
+// mutable model state and cannot dismiss a newer message.
+func (m *Model) setStatusFor(s string, duration time.Duration) tea.Cmd {
+	m.setStickyStatus(s)
 	seq := m.statusSeq
-	return tea.Tick(statusMsgTTL, func(time.Time) tea.Msg {
-		return statusExpiredMsg{seq: seq}
-	})
+	return tea.Tick(duration, func(time.Time) tea.Msg { return statusExpiredMsg{seq: seq} })
 }
 
 // setStickyStatus shows an in-flight status with no expiry timer — it reports
@@ -2426,7 +2590,7 @@ func (m *Model) setHelpContent() {
 			// j/k are plain scroll and colorizeHelp/parseHelpEntries never touch
 			// the ANSI output glamour produces.
 			if data, has := m.readmeData[mt.Name]; has && data.content != "" {
-				m.helpBase = m.readmeRender.render(mt.Name, data.content, m.helpWrapWidth(), m.darkBG, m.sty().Theme, m.repoCards[mt.Name].About)
+				m.helpBase = m.readmeRender.render(mt.Name, data.content, m.helpWrapWidth(), m.themeIsDark(), m.sty().Theme, m.repoCards[mt.Name].About)
 			}
 		case m.helpLoadingFor != mt.Name:
 			if raw := m.rawHelpText(); raw != "" {
@@ -2477,14 +2641,14 @@ func (m *Model) switchHelpMode(mode int) tea.Cmd {
 		// a [r] refresh in [2] just fired (see autoFetchCmdsForSelected).
 		if t, ok := m.selectedTool(); ok && m.needsReadme(t) {
 			m.markReadmeLoading(t.Name)
-			return fetchReadmeCmd(t.GitHub, t.Name)
+			return m.entryCmd(t.Name, fetchReadmeCmd(t.GitHub, t.Name))
 		}
 		return nil
 	}
 	if m.helpCache[mt.Name][mode] == "" {
 		m.helpLoadingFor = mt.Name
 		m.setHelpContent()
-		return fetchHelpCmd(mt.Name, mode)
+		return m.entryCmd(mt.Name, helpForTool(mt, mode))
 	}
 	m.setHelpContent()
 	m.helpViewport.GotoTop()

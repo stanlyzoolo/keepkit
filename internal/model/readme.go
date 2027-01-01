@@ -82,7 +82,28 @@ func renderReadme(raw string, width int, dark bool, t ui.Theme, about string) st
 	// keepkitStyle takes the CLAMPED width, the same number WithWordWrap gets
 	// below: it sizes the full-width divider, and a divider measured against
 	// the caller's raw request would overrun the panel on a narrow terminal.
-	style := glamour.WithStyles(keepkitStyle(t, dark, width))
+	cfg := keepkitStyle(t, dark, width)
+	// Glamour registers a custom Chroma style only once per process. Use
+	// named styles for the other presets so fences follow a live theme switch.
+	for _, preset := range ui.Presets {
+		if preset.Theme != t || preset.Syntax == "" {
+			continue
+		}
+		cfg.CodeBlock.Chroma = nil
+		if lipgloss.ColorProfile() != termenv.Ascii {
+			cfg.CodeBlock.Theme = preset.Syntax
+		} else {
+			cfg.CodeBlock.Theme = ""
+		}
+		if !dark {
+			cfg.Document.Color = ptrTo(string(t.Text))
+			cfg.H1.Color = ptrTo(string(t.Emphasis))
+			cfg.H2.Color = ptrTo(string(t.Accent))
+			cfg.H3.Color = ptrTo(string(t.Accent))
+		}
+		break
+	}
+	style := glamour.WithStyles(cfg)
 	if testReadmeStyle != "" {
 		style = glamour.WithStandardStyle(testReadmeStyle)
 	}
