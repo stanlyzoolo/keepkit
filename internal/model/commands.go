@@ -526,19 +526,15 @@ func detectUpdateCmd(t loader.Tool, self bool) tea.Cmd {
 // deadline the whole process group is killed (the child is a session leader,
 // so a plain kill would orphan `sh -c` grandchildren).
 //
-// That last sentence is unix-only, and the difference is load-bearing: on
-// Windows proc.KillGroup degrades to Process.Kill on the direct child, so a
-// deadline kill ends `cmd /c` while the real updater (winget, powershell)
-// survives holding the inherited pipe write handle. Without EOF the drain
-// below never returns, cmd.Wait() is never reached and no done item is ever
-// sent — m.updatingFor stays set for the rest of the session. WaitDelay does
-// not rescue this: StdoutPipe creates no copier goroutine, so os/exec's
-// force-close of parentIOPipes only ever runs from inside Wait(). The real fix
-// is a Windows process tree kill (Job Object) in internal/proc, deferred with
-// the cmd /c quoting caveat until a real Windows report justifies it.
+// Windows can only kill the direct child. Close the reader on cancellation
+// on every platform, including when a descendant left the process group.
 func startUpdateCmd(plan updater.Plan, tool string) tea.Cmd {
+	return runUpdateCmd(context.Background(), plan, tool, updateTimeout)
+}
+
+func runUpdateCmd(parent context.Context, plan updater.Plan, tool string, timeout time.Duration) tea.Cmd {
 	return safeCmd("startUpdateCmd", func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
+		ctx, cancel := context.WithTimeout(parent, timeout)
 		cmd, err := plan.Command(ctx)
 		if err != nil {
 			cancel()
@@ -547,13 +543,17 @@ func startUpdateCmd(plan updater.Plan, tool string) tea.Cmd {
 
 		ch := make(chan updateLine, 64)
 		proc.DetachTTY(cmd)
-		// Kill the process group, not just the direct child, when ctx fires.
-		cmd.Cancel = func() error { return proc.KillGroup(cmd) }
-
 		pipe, err := cmd.StdoutPipe()
 		if err != nil {
 			cancel()
 			return updateDoneMsg{tool: tool, err: err}
+		}
+		cmd.Cancel = func() error {
+			err := proc.KillGroup(cmd)
+			// A detached descendant can outlive the group while holding the
+			// write end. Release the reader so it can reach Wait regardless.
+			_ = pipe.Close()
+			return err
 		}
 		cmd.Stderr = cmd.Stdout // merge stderr into the same pipe (one fd, no copier)
 		if err := cmd.Start(); err != nil {
@@ -572,9 +572,17 @@ func startUpdateCmd(plan updater.Plan, tool string) tea.Cmd {
 			// Wait before all pipe reads finish (it closes the pipe under the
 			// reader). Only after the drain + Wait is the exit error known.
 			streamLines(pipe, func(text string, replace bool) {
-				ch <- updateLine{text: text, replace: replace}
+				select {
+				case ch <- updateLine{text: text, replace: replace}:
+				case <-ctx.Done():
+				}
 			})
 			waitErr := cmd.Wait()
+			// A forced kill normally reports a generic signal or exit code.
+			// Keep the reason for the interruption for the report and retry.
+			if ctx.Err() != nil {
+				waitErr = ctx.Err()
+			}
 			ch <- updateLine{done: true, err: waitErr, elapsed: time.Since(start)}
 			close(ch)
 		}()
