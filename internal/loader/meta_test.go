@@ -118,12 +118,12 @@ func TestSaveMetaLeavesNoTempFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "meta.yaml" {
+	if len(entries) != 2 || entries[0].Name() != "meta.yaml" || entries[1].Name() != "meta.yaml.lock" {
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
-		t.Errorf("config dir contains %v, want only meta.yaml", names)
+		t.Errorf("config dir contains %v, want only meta.yaml and its persistent lock", names)
 	}
 }
 
