@@ -216,6 +216,11 @@ installed version, the `↑` marker and the comparison behind it start working.
 
 ## Updating tools
 
+Press `enter` in Brief to check why a tool has no update offer. The status bar
+distinguishes a missing installation, an unknown version, a missing repository,
+a failed GitHub check and an unsupported version format. Press `r` to refresh
+after correcting a problem or `a` to check the GitHub quota.
+
 Press `4` from any panel to update several tools. The list includes tools marked
 `↑` and follows the order in Tools. KeepKit itself stays separate. Tools with a
 custom `update_cmd` start unchecked.

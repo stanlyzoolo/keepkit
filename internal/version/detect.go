@@ -188,6 +188,10 @@ func cargoVersionFromList(list, binName string) string {
 	return ""
 }
 
+// Comparable reports whether the same normalization used by IsNewer
+// can turn a local version or release tag into a semantic version.
+func Comparable(v string) bool { return canonSemver(v) != "" }
+
 // IsNewer reports whether latest is a newer version than installed.
 // Comparison is semver (pre-releases order below their release); either side
 // failing to canonicalize — after CalVer/4-segment normalization — means "not

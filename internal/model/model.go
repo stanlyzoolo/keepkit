@@ -453,6 +453,7 @@ type Model struct {
 	// token validates — nothing settled under the old credential is settled
 	// under the new one.
 	remoteAnswered map[string]bool
+	releaseIssues  map[string]string
 	// readmeRender memoizes the last glamour render (see readme.go).
 	readmeRender readmeRenderCache
 	// changelogRender memoizes the last release-notes markdown conversion
@@ -795,7 +796,7 @@ func (m *Model) startToolUpdate() tea.Cmd {
 		return nil
 	}
 	if !m.hasUpdate(t.Name) {
-		return m.setStatus("no update available for " + t.Name)
+		return m.setStatus(m.updateHint(t))
 	}
 	return detectUpdateCmd(t, false)
 }
@@ -1077,6 +1078,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case remoteMsg:
+		m.rememberReleaseIssue(msg)
 		// Capture the selected tool by name before any merge: a fresh Latest can
 		// flip hasUpdate and reorder the grouped list, so the cursor must follow
 		// the tool, not the row index (remapped below, no auto-fetch).
@@ -1251,6 +1253,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// doing. The new token is what pays for it: the limit is 5000/h from here
 		// on, not the 60 the session was running at.
 		clear(m.remoteAnswered)
+		clear(m.releaseIssues)
 		// autoFetchCmdsForSelected refreshes the selected tool's other sources
 		// (changelog, installed, README) and dispatches its repo pass too, but
 		// only when needsRemote says so — which after the clear above is true for

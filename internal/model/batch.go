@@ -259,9 +259,11 @@ func (m *Model) acceptBatchPlan(msg batchPlanMsg) tea.Cmd {
 	item := &b.items[msg.index]
 	m.mergeInstalled(msg.installedMsg)
 	item.from = msg.installed
-	switch {
-	case !msg.present || msg.installed == "":
-		item.result, item.detail = batchFailed, "could not verify installed version"
+	switch issue := localVersionIssue(item.tool, msg.installed, msg.present); {
+	case issue != "":
+		item.result, item.detail = batchFailed, issue
+	case !version.Comparable(item.target):
+		item.result, item.detail = batchFailed, "cannot compare release tag · refresh in Brief"
 	case !version.IsNewer(msg.installed, item.target):
 		item.result, item.detail = batchSkipped, "no longer outdated"
 	case m.versions[item.tool.Name].Latest != item.target:
@@ -344,9 +346,9 @@ func (m *Model) acceptBatchVerification(msg batchVerifiedMsg) tea.Cmd {
 	m.mergeInstalled(msg.installedMsg)
 	b.current++
 	item.result = batchFailed
-	switch {
-	case !msg.present || msg.installed == "":
-		item.detail = "could not verify installed version"
+	switch issue := localVersionIssue(item.tool, msg.installed, msg.present); {
+	case issue != "":
+		item.detail = issue
 	case !version.IsNewer(item.from, msg.installed):
 		item.detail = "no upgrade · installed " + msg.installed
 	case version.IsNewer(msg.installed, item.target):

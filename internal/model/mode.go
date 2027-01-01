@@ -226,6 +226,7 @@ func (m Model) updateUntrackConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.pendingLaunchName == m.untrackTarget {
 			m.pendingLaunchName, m.pendingLaunchCommand = "", ""
 		}
+		delete(m.releaseIssues, m.untrackTarget)
 		m.meta = loader.RemoveMeta(m.meta, m.untrackTarget)
 		loader.SaveMeta(m.meta) //nolint:errcheck
 		m.tools = loader.ToolsFromMeta(m.meta)
@@ -301,6 +302,7 @@ func (m Model) updateRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		delete(m.readmeData, old)
 		delete(m.readmeLoading, old)
 		delete(m.remoteAnswered, old)
+		delete(m.releaseIssues, old)
 		delete(m.lastRun, old)
 		// Displayed index, not a raw m.meta one — the update partition can
 		// reorder rows between the two (same rule as updateTrackInput).
