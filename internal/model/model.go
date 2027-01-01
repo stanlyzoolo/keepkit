@@ -49,6 +49,7 @@ type VersionInfo struct {
 // activity so the installed version renders immediately, without waiting on
 // GitHub.
 type installedMsg struct {
+	epoch     uint64
 	toolName  string
 	installed string
 	present   bool
@@ -266,6 +267,7 @@ type Model struct {
 	roundedButtons      bool
 	tools               []loader.Tool
 	versions            map[string]VersionInfo
+	installEpoch        map[string]uint64
 	repoStatus          map[string]string
 	repoCards           map[string]version.RepoCard
 	changelogData       map[string]changelogMsg
@@ -973,7 +975,7 @@ func (m Model) Init() tea.Cmd {
 		cmds = append(cmds, selfCheckCmd())
 	}
 	for _, t := range m.tools {
-		cmds = append(cmds, fetchInstalledCmd(t))
+		cmds = append(cmds, m.fetchInstalledCmd(t))
 		if t.GitHub != "" {
 			cmds = append(cmds, fetchRemoteCmd(t))
 		}
@@ -1020,7 +1022,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case installedMsg:
 		// A refresh begun before the command must not overwrite its result.
 		// The batch uses its own post-command probe for the active tool.
-		if m.batch.active() && msg.toolName == m.updateLogFor {
+		if msg.epoch != m.installEpoch[msg.toolName] || (m.batch.active() && msg.toolName == m.updateLogFor) {
 			return m, nil
 		}
 		m.mergeInstalled(msg)
@@ -1445,7 +1447,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// only a tracked keepkit has a card and a ↑ marker for the re-detect
 			// to update.
 			if t, tracked := m.toolByName(msg.tool); tracked {
-				return m, tea.Batch(statusCmd, fetchInstalledCmd(t))
+				return m, tea.Batch(statusCmd, m.fetchInstalledCmd(t))
 			}
 			return m, statusCmd
 		}
@@ -1466,7 +1468,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// cursor by name, so no extra bookkeeping is needed here.
 		statusCmd := m.setStatus("updated " + msg.tool)
 		m.briefViewport.SetContent(m.renderCard())
-		return m, tea.Batch(statusCmd, fetchInstalledCmd(t))
+		return m, tea.Batch(statusCmd, m.fetchInstalledCmd(t))
 
 	case statusExpiredMsg:
 		// Retire a transient status only if it is still the current one: a stale

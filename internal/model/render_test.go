@@ -2118,7 +2118,7 @@ func countBatchedCmds(cmd tea.Cmd) int {
 func TestFetchInstalledCmd(t *testing.T) {
 	// A nonexistent name makes InstalledVersion skip exec, so the closure runs
 	// with no network I/O and never touches GitHub.
-	cmd := fetchInstalledCmd(loader.Tool{Name: "nonexistent-tool-xyz", GitHub: ""})
+	cmd := (&Model{}).fetchInstalledCmd(loader.Tool{Name: "nonexistent-tool-xyz", GitHub: ""})
 	if cmd == nil {
 		t.Fatal("expected non-nil tea.Cmd from fetchInstalledCmd")
 	}
@@ -2145,7 +2145,7 @@ func TestFetchInstalledCmd(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	hit, ok := fetchInstalledCmd(loader.Tool{Name: "presenttool"})().(installedMsg)
+	hit, ok := (&Model{}).fetchInstalledCmd(loader.Tool{Name: "presenttool"})().(installedMsg)
 	if !ok {
 		t.Fatalf("expected installedMsg, got %T", hit)
 	}

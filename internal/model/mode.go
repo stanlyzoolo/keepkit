@@ -164,6 +164,7 @@ func trackTool(meta []loader.ToolMeta, input string) ([]loader.ToolMeta, string)
 	// bare name is not a request to forget the repo.
 	if prev := loader.FindMeta(meta, name); prev != nil {
 		status = "already tracked"
+		entry.Install = prev.Install
 		entry.Note = prev.Note
 		entry.Tags = prev.Tags
 		entry.UpdateCmd = prev.UpdateCmd
@@ -419,6 +420,11 @@ func flushPendingLaunch(mdl tea.Model, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 // beginUpdate starts a confirmed plan. Single and batch updates share the
 // same process guard, terminal log and timeout.
 func (m *Model) beginUpdate(target string) tea.Cmd {
+	// Discard outstanding local probes for this tool only.
+	if m.installEpoch == nil {
+		m.installEpoch = make(map[string]uint64)
+	}
+	m.installEpoch[target]++
 	m.updatingFor = target
 	m.updateLog = nil
 	m.updateLogFor = target

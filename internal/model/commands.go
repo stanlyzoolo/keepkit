@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/atotto/clipboard"
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/stanlyzoolo/keepkit/internal/launcher"
 	"github.com/stanlyzoolo/keepkit/internal/loader"
@@ -159,9 +159,15 @@ func notFoundExit(err error) bool {
 // fetchInstalledCmd returns a Cmd that detects the installed version of t
 // locally (subprocess) and emits an installedMsg. It never touches the network,
 // so the installed version can render before any GitHub fetch completes.
-func fetchInstalledCmd(t loader.Tool) tea.Cmd {
+func (m *Model) fetchInstalledCmd(t loader.Tool) tea.Cmd {
+	if m.updatingFor == t.Name {
+		return nil // Completion schedules a fresh probe.
+	}
+	epoch := m.installEpoch[t.Name]
 	return safeCmd("fetchInstalledCmd", func() tea.Msg {
-		return probeInstalled(t)
+		msg := probeInstalled(t)
+		msg.epoch = epoch
+		return msg
 	})
 }
 
@@ -385,7 +391,7 @@ func (m *Model) refreshSelectedCmd(t loader.Tool) tea.Cmd {
 		return nil
 	}
 	if t.GitHub == "" {
-		return tea.Batch(m.setStatus("no repo to refresh"), fetchInstalledCmd(t))
+		return tea.Batch(m.setStatus("no repo to refresh"), m.fetchInstalledCmd(t))
 	}
 	m.refreshingFor = t.Name
 	m.briefViewport.SetContent(m.renderCard())
@@ -399,7 +405,7 @@ func (m *Model) refreshSelectedCmd(t loader.Tool) tea.Cmd {
 	m.markReadmeLoading(t.Name)
 	return tea.Batch(
 		m.spinner.Tick,
-		fetchInstalledCmd(t),
+		m.fetchInstalledCmd(t),
 		refreshRemoteCmd(t),
 		refreshChangelogCmd(t.GitHub, t.Name),
 		refreshReadmeCmd(t.GitHub, t.Name),
@@ -420,7 +426,7 @@ func (m *Model) autoFetchCmdsForSelected() tea.Cmd {
 			}
 		}
 		if m.needsInstalled(t) {
-			cmds = append(cmds, fetchInstalledCmd(t))
+			cmds = append(cmds, m.fetchInstalledCmd(t))
 		}
 		if m.needsRemote(t) {
 			cmds = append(cmds, fetchRemoteCmd(t))
@@ -522,13 +528,14 @@ func detectUpdateCmd(t loader.Tool, self bool) tea.Cmd {
 // the cmd /c quoting caveat until a real Windows report justifies it.
 func startUpdateCmd(plan updater.Plan, tool string) tea.Cmd {
 	return safeCmd("startUpdateCmd", func() tea.Msg {
-		if len(plan.Argv) == 0 {
-			return updateDoneMsg{tool: tool, err: errors.New("empty update command")}
+		ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
+		cmd, err := plan.Command(ctx)
+		if err != nil {
+			cancel()
+			return updateDoneMsg{tool: tool, err: err}
 		}
 
 		ch := make(chan updateLine, 64)
-		ctx, cancel := context.WithTimeout(context.Background(), updateTimeout)
-		cmd := exec.CommandContext(ctx, plan.Argv[0], plan.Argv[1:]...)
 		proc.DetachTTY(cmd)
 		// Kill the process group, not just the direct child, when ctx fires.
 		cmd.Cancel = func() error { return proc.KillGroup(cmd) }

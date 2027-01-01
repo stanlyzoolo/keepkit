@@ -1,0 +1,160 @@
+package model
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/stanlyzoolo/keepkit/internal/discovery"
+	"github.com/stanlyzoolo/keepkit/internal/loader"
+	"github.com/stanlyzoolo/keepkit/internal/updater"
+)
+
+// Run only our fake manager, including on the failure paths. A marker file
+// distinguishes refusing the update from noticing the wrong target afterward.
+func npmFixture(t *testing.T) (loader.Tool, string, string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "prefix A", "lib", "node_modules")
+	pkg := filepath.Join(root, "typescript")
+	if err := os.MkdirAll(pkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(pkg, "package.json")
+	npmManifest(t, manifest, "1.0.0")
+	marker := filepath.Join(dir, "runs")
+	t.Setenv("PATH", dir)
+	t.Setenv("KK_ROOT", root)
+	t.Setenv("KK_RUNS", marker)
+	script := `#!/bin/sh
+case "$*" in
+  'root -g') printf '%s\n' "$KK_ROOT" ;;
+  'install -g typescript') echo "$KK_ROOT" >> "$KK_RUNS" ;;
+  *) exit 17 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "npm"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ref := &discovery.Ref{Manager: "npm", Root: root, Package: "typescript", Command: "tsc"}
+	return loader.Tool{Name: "tsc", Install: ref}, manifest, marker
+}
+
+func npmManifest(t *testing.T, path, v string) {
+	t.Helper()
+	data := fmt.Sprintf(`{"name":"typescript","version":%q,"bin":{"tsc":"cli.js"}}`, v)
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestImportedUpdateRechecksTarget(t *testing.T) {
+	for _, change := range []string{"unchanged", "symlink", "switched root", "missing root", "missing package", "new version", "retargeted symlink"} {
+		t.Run(change, func(t *testing.T) {
+			tool, manifest, marker := npmFixture(t)
+			root := tool.Install.Root
+			alias := filepath.Join(t.TempDir(), "alias")
+			if err := os.Symlink(root, alias); err != nil {
+				t.Fatal(err)
+			}
+			if change == "retargeted symlink" {
+				tool.Install.Root = alias
+				t.Setenv("KK_ROOT", alias)
+			}
+			plan, err := updater.Detect(tool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "symlink":
+				t.Setenv("KK_ROOT", alias)
+			case "switched root":
+				t.Setenv("KK_ROOT", t.TempDir())
+			case "missing root":
+				t.Setenv("KK_ROOT", "")
+			case "missing package":
+				if err := os.Remove(manifest); err != nil {
+					t.Fatal(err)
+				}
+			case "new version":
+				npmManifest(t, manifest, "2.0.0")
+			case "retargeted symlink":
+				other, _, _ := npmFixture(t)
+				// Keep the original marker while both paths point into a new installation.
+				t.Setenv("KK_RUNS", marker)
+				t.Setenv("KK_ROOT", alias)
+				if err := os.Remove(alias); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(other.Install.Root, alias); err != nil {
+					t.Fatal(err)
+				}
+			}
+			done, ok := startUpdateCmd(plan, tool.Name)().(updateDoneMsg)
+			if !ok {
+				t.Fatal("expected command completion")
+			}
+			_, statErr := os.Stat(marker)
+			if change == "unchanged" || change == "symlink" {
+				if done.err != nil || statErr != nil {
+					t.Fatal(done.err, statErr)
+				}
+			} else if done.err == nil || !os.IsNotExist(statErr) {
+				t.Fatalf("stale plan ran: err=%v, marker=%v", done.err, statErr)
+			}
+		})
+	}
+}
+
+func TestBatchRootChangedAfterReview(t *testing.T) {
+	tool, _, marker := npmFixture(t)
+	m := batchModel(tool.Name)
+	m.tools[0] = tool
+	stepBatch(&m, keyRunes("4"))
+	check := stepBatch(&m, tea.KeyMsg{Type: tea.KeyEnter})
+	stepBatch(&m, check())
+	if m.batch.phase != batchReview {
+		t.Fatal(m.View())
+	}
+	t.Setenv("KK_ROOT", t.TempDir())
+	cmds := stepBatch(&m, keyRunes("y"))().(tea.BatchMsg)
+	stepBatch(&m, cmds[1]())
+	if _, err := os.Stat(marker); !os.IsNotExist(err) || m.batch.phase != batchReport || m.batch.count(batchFailed) != 1 || !strings.Contains(m.batch.items[0].detail, "npm") {
+		t.Fatalf("unreviewed target: %v, %+v", err, m.batch)
+	}
+}
+
+func TestDelayedProbeCannotVerifyUpdate(t *testing.T) {
+	for _, when := range []string{"before verification", "after verification"} {
+		t.Run(when, func(t *testing.T) {
+			tool, manifest, _ := npmFixture(t)
+			m := batchModel(tool.Name)
+			m.tools[0] = tool
+			stale := m.fetchInstalledCmd(tool)()
+			m.beginUpdate(tool.Name) // Simulate the manager's result on disk.
+			npmManifest(t, manifest, "2.0.0")
+			verify := stepBatch(&m, updateDoneMsg{tool: tool.Name})().(tea.BatchMsg)
+			if when == "before verification" {
+				stepBatch(&m, stale)
+				if m.updateOutcome.verified {
+					t.Error("a pre-update refresh verified the update")
+				}
+			}
+			stepBatch(&m, verify[1]())
+			if when == "after verification" {
+				stepBatch(&m, stale)
+			}
+			if m.updateOutcome.now != "2.0.0" || m.versions[tool.Name].Installed != "2.0.0" || m.hasUpdate(tool.Name) {
+				t.Fatalf("stale refresh overwrote verification: %+v %+v", m.updateOutcome, m.versions)
+			}
+		})
+	}
+}
