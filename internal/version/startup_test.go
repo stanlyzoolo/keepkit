@@ -2,9 +2,13 @@ package version
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -59,4 +63,54 @@ func TestWarmCardsPrivateAndReplaced(t *testing.T) {
 	if len(LoadCache()) != 0 {
 		t.Fatal("deleted snapshot still visible")
 	}
+}
+
+type startupTransport func(*http.Request) (*http.Response, error)
+
+func (f startupTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestStartupReleaseRequestShared(t *testing.T) {
+	t.Cleanup(SetConfigDirForTesting(t.TempDir()))
+	t.Setenv("GITHUB_TOKEN", "")
+	resetTokenState(t, t.TempDir())
+	old := ghClient
+	defer func() { ghClient = old }()
+	synctest.Test(t, func(t *testing.T) {
+		gate := make(chan struct{})
+		var releases atomic.Int32
+		ghClient = &http.Client{Transport: startupTransport(func(req *http.Request) (*http.Response, error) {
+			data := "{}"
+			if strings.HasSuffix(req.URL.Path, "/releases/latest") {
+				releases.Add(1)
+				<-gate
+				data = `{"tag_name":"v2","body":"notes"}`
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(data)), Request: req}, nil
+		})}
+		const repo = "owner/tool"
+		var card RepoData
+		var notes ReleaseInfo
+		var err error
+		go func() { card = GetRepoData(repo) }()
+		go func() { notes, err = GetChangelog(repo) }()
+		synctest.Wait()
+		if got := releases.Load(); got != 1 {
+			t.Errorf("overlapping card and notes made %d release requests, want 1", got)
+		}
+		// A newly accepted credential must not join an anonymous request.
+		t.Setenv("GITHUB_TOKEN", "test-only")
+		go func() { _, _ = fetchRelease(repo) }()
+		synctest.Wait()
+		if got := releases.Load(); got != 2 {
+			t.Errorf("credential change did not start a separate request: %d", got)
+		}
+		close(gate)
+		synctest.Wait()
+		if card.Latest != "v2" || card.Body != "notes" || notes.Body != "notes" || err != nil {
+			t.Fatalf("card=%+v notes=%+v err=%v", card, notes, err)
+		}
+		if _, err := RefreshChangelog(repo); err != nil || releases.Load() != 3 {
+			t.Fatalf("manual refresh did not issue a fresh request: %v, %d", err, releases.Load())
+		}
+	})
 }

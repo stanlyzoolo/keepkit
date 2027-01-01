@@ -527,7 +527,10 @@ makes the check free. Token: `GITHUB_TOKEN` from the environment always wins ove
 `~/.config/keepkit/token` file (`0600`); a token entered in the TUI is validated with a
 `/rate_limit` request before being written to disk.
 
-- **`doGH(req)`** — the single auth point: headers, the 5-second client, reading the
+- Overlapping release requests from the card, changelog and self-check
+  share one HTTP call per repository and credential. The shared result
+  expires as soon as the call finishes.
+- **`doGHWithToken`** — the single auth point: headers, the 5-second client, reading the
   rate-limit headers of every response. **On a 401 to a request that carried a token
   it marks the credential rejected and retries the same request once without it.** An
   expired token is strictly worse than no token — the same URLs answer 200
@@ -536,8 +539,8 @@ makes the check free. Token: `GITHUB_TOKEN` from the environment always wins ove
   must observe a 401 rather than survive it, or a dead token would be persisted.
 - **The rejection is a value, not a bool** (`rejectedToken`), so it needs no lifecycle:
   a new token differs from it, a cleared one is empty, and a bad `GITHUB_TOKEN` that
-  cannot be unset is suppressed by the same comparison. Only `resolveToken` (whose sole
-  caller is `doGH`) applies it; `Token`/`TokenSource` read the raw core, so the `[a]`
+  cannot be unset is suppressed by the same comparison. Only `resolveToken` for API requests
+  applies it; `Token`/`TokenSource` read the raw core, so the `[a]`
   overlay keeps the source and the mask that identify which credential to replace. The
   token file is never deleted.
 - **The rate-limit snapshot** is updated through `mergeRateObservation`: an

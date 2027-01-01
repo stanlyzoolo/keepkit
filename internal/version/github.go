@@ -132,10 +132,13 @@ func shouldReplaceRate(cur, snap RateLimit, now time.Time) bool {
 // retry before the mark lands — bounded by the tool count, and those requests
 // would have failed outright anyway.
 func doGH(req *http.Request) (*http.Response, error) {
+	return doGHWithToken(req, resolveToken())
+}
+
+func doGHWithToken(req *http.Request, token string) (*http.Response, error) {
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/vnd.github.v3+json")
 	}
-	token := resolveToken()
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -903,14 +906,40 @@ func fetchLatestTag(repo string) (string, error) {
 	return best, nil
 }
 
+// A card, its release notes and the self-check can ask for the same
+// release concurrently. Share only the HTTP pass currently in flight.
+// A credential change must start a separate request.
+type releaseCall struct {
+	done chan struct{}
+	info ReleaseInfo
+	err  error
+}
+
+var releaseCalls sync.Map
+
 func fetchRelease(repo string) (ReleaseInfo, error) {
+	token := resolveToken()
+	key := struct{ repo, token string }{repo, token}
+	call := &releaseCall{done: make(chan struct{})}
+	if active, ok := releaseCalls.LoadOrStore(key, call); ok {
+		shared := active.(*releaseCall)
+		<-shared.done
+		return shared.info, shared.err
+	}
+	defer close(call.done)
+	defer releaseCalls.Delete(key)
+	call.info, call.err = requestRelease(repo, token)
+	return call.info, call.err
+}
+
+func requestRelease(repo, token string) (ReleaseInfo, error) {
 	url := apiBase() + "/repos/" + repo + "/releases/latest"
 
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return ReleaseInfo{}, err
 	}
-	resp, err := doGH(req)
+	resp, err := doGHWithToken(req, token)
 	if err != nil {
 		return ReleaseInfo{}, err
 	}
