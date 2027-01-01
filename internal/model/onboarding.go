@@ -250,12 +250,12 @@ func (m *Model) importTools(items []discovery.Item) tea.Cmd {
 		}
 		next = append(next, entry)
 	}
-	if err := loader.SaveMeta(next); err != nil {
-		o.message = "Could not save meta.yaml. Retry."
+	if !m.saveTracker(next) {
+		o.message = m.saveProblem
+		m.saveProblem = ""
 		return nil
 	}
 	firstNew := len(m.tools)
-	m.meta = next
 	m.tools = loader.ToolsFromMeta(next)
 	m.focus = focusTools
 	m.helpMode = helpModeReadme

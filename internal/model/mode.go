@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -71,13 +72,14 @@ func (m Model) updateHotkeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) updateNoteEdit(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		m.mode = modeNormal
-		m.noteInput.Blur()
 		if mt, ok := m.selectedMeta(); ok {
 			mt.Note = strings.TrimSpace(m.noteInput.Value())
-			m.meta = loader.UpsertMeta(m.meta, mt)
-			loader.SaveMeta(m.meta) //nolint:errcheck
+			if !m.saveEntry(mt) {
+				return m, nil
+			}
 		}
+		m.mode = modeNormal
+		m.noteInput.Blur()
 		m.briefViewport.SetContent(m.renderCard())
 		return m, nil
 	case "esc":
@@ -112,12 +114,11 @@ func parseTag(raw string) []string {
 func (m Model) updateTagsEdit(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		m.mode = modeNormal
-		m.tagsInput.Blur()
 		if mt, ok := m.selectedMeta(); ok {
 			mt.Tags = parseTag(m.tagsInput.Value())
-			m.meta = loader.UpsertMeta(m.meta, mt)
-			loader.SaveMeta(m.meta) //nolint:errcheck
+			if !m.saveEntry(mt) {
+				return m, nil
+			}
 			// The tag is the tag view's grouping key, so committing one can
 			// move this tool to another section — under the cursor, which
 			// indexes the reordered projection. Remap by name and repaint, the
@@ -127,6 +128,8 @@ func (m Model) updateTagsEdit(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.metaSelected = m.indexOfMeta(mt.Name)
 			m.setToolsContent()
 		}
+		m.mode = modeNormal
+		m.tagsInput.Blur()
 		m.briefViewport.SetContent(m.renderCard())
 		return m, nil
 	case "esc":
@@ -183,16 +186,19 @@ func trackTool(meta []loader.ToolMeta, input string) ([]loader.ToolMeta, string)
 func (m Model) updateTrackInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		m.mode = modeNormal
-		m.trackInput.Blur()
 		input := strings.TrimSpace(m.trackInput.Value())
 		if input == "" {
+			m.mode = modeNormal
+			m.trackInput.Blur()
 			return m, nil
 		}
 		name, _, _ := loader.ParseToolRef(input)
-		var status string
-		m.meta, status = trackTool(m.meta, input)
-		loader.SaveMeta(m.meta) //nolint:errcheck
+		next, status := trackTool(slices.Clone(m.meta), input)
+		if !m.saveTracker(next) {
+			return m, nil
+		}
+		m.mode = modeNormal
+		m.trackInput.Blur()
 		m.tools = loader.ToolsFromMeta(m.meta)
 		// metaSelected is an index into filteredMeta(), whose update partition
 		// reorders rows relative to m.meta — a raw m.meta index lands the
@@ -216,6 +222,9 @@ func (m Model) updateTrackInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) updateUntrackConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
+		if !m.saveTracker(loader.RemoveMeta(slices.Clone(m.meta), m.untrackTarget)) {
+			return m, nil
+		}
 		m.mode = modeNormal
 		// A deferred launch fallback for this same tool dies with the
 		// untrack: this dialog-closing enter funnels through
@@ -229,8 +238,6 @@ func (m Model) updateUntrackConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.forgetChecks(m.untrackTarget)
 		delete(m.releaseIssues, m.untrackTarget)
-		m.meta = loader.RemoveMeta(m.meta, m.untrackTarget)
-		loader.SaveMeta(m.meta) //nolint:errcheck
 		m.tools = loader.ToolsFromMeta(m.meta)
 		m.untrackTarget = ""
 		// Keep metaSelected at the same index so selection lands on the next
@@ -282,19 +289,20 @@ func (m Model) updateRenameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		old := mt.Name
 		newName := strings.TrimSpace(m.nameInput.Value())
-		updated, err := renameTool(m.meta, old, newName)
+		updated, err := renameTool(slices.Clone(m.meta), old, newName)
 		if err != nil {
 			m.mode = modeNormal
 			m.nameInput.Blur()
 			return m, m.setStatus(err.Error())
+		}
+		if newName != "" && newName != old && !m.saveTracker(updated) {
+			return m, nil
 		}
 		m.mode = modeNormal
 		m.nameInput.Blur()
 		if newName == "" || newName == old {
 			return m, nil
 		}
-		m.meta = updated
-		loader.SaveMeta(m.meta) //nolint:errcheck
 		m.tools = loader.ToolsFromMeta(m.meta)
 		m.forgetChecks(old)
 		delete(m.helpCache, old)

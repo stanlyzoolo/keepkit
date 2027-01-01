@@ -267,6 +267,8 @@ type updateOutcome struct {
 }
 
 type Model struct {
+	tracker             loader.Tracker
+	saveProblem         string
 	background          *backgroundChecks
 	roundedButtons      bool
 	tools               []loader.Tool
@@ -1569,6 +1571,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		m.hovered, m.pressed = "", ""
 		m.statusMsg = ""
+		m.saveProblem = ""
 		// Any keystroke abandons an in-flight mouse drag: a release is not
 		// always delivered (the button can be let go over another window), and a
 		// key must never act on content still wearing the selection highlight.
@@ -2049,8 +2052,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.focus == focusBrief {
 				if mt, ok := m.selectedMeta(); ok {
 					mt.Status = loader.NextStatus(mt.Status)
-					m.meta = loader.UpsertMeta(m.meta, mt)
-					loader.SaveMeta(m.meta) //nolint:errcheck
+					if !m.saveEntry(mt) {
+						return m, nil
+					}
 					m.briefViewport.SetContent(m.renderCard())
 					return m, nil
 				}

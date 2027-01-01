@@ -61,6 +61,9 @@ func (m Model) View() string {
 func (m Model) renderStatusBar() string {
 	s := m.sty()
 	style := s.StatusBar.Width(m.width - 2)
+	if m.saveProblem != "" {
+		return style.Render(s.Danger.Render(truncateToWidth(m.saveProblem, max(1, m.width-2))))
+	}
 	if m.mode == modeTheme {
 		return style.Render(fitCells([]string{m.hint("↑↓/j/k", "preview"), m.hint("enter", "save"), m.hint("esc", "cancel")}, hintSep, m.width-2, 0))
 	}

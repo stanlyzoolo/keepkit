@@ -124,7 +124,7 @@ func runTUI() {
 	ver := buildVersion()
 	logx.SetHeader(fmt.Sprintf("keepkit %s %s/%s", ver, runtime.GOOS, runtime.GOARCH))
 
-	meta, err := loader.LoadMeta()
+	meta, tracker, err := loader.OpenTracker()
 	if err != nil {
 		logx.Errorf("loader.LoadMeta: %v", err)
 		fmt.Fprintf(os.Stderr, "error loading tools: %v\n", err)
@@ -135,7 +135,7 @@ func runTUI() {
 		ver, runtime.GOOS, runtime.GOARCH, len(meta), verpkg.TokenSource()))
 
 	p := tea.NewProgram(
-		newRootModel(meta, ver).WithRoundedButtons(os.Getenv("TERM_PROGRAM") == "agterm" && os.Getenv("TMUX") == "" && os.Getenv("STY") == ""),
+		newRootModel(meta, ver).WithTracker(tracker).WithRoundedButtons(os.Getenv("TERM_PROGRAM") == "agterm" && os.Getenv("TMUX") == "" && os.Getenv("STY") == ""),
 		tea.WithAltScreen(),
 		tea.WithMouseAllMotion(),
 	)
