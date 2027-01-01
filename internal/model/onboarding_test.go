@@ -263,3 +263,39 @@ func TestSetupWordmark(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceProblemsStayVisibleWithoutBlockingImport(t *testing.T) {
+	for _, width := range []int{64, 80, 120} {
+		m := setupFixture(t)
+		stepBatch(&m, tea.WindowSizeMsg{Width: width, Height: 24})
+		sources := sampleSources()
+		sources[3].Problem = "check npm root -g"
+		stepBatch(&m, inventoryMsg{m.setup, sources})
+		for _, key := range []string{"", "r", "s", "a", "a"} {
+			if key != "" {
+				setupKeys(&m, key)
+			}
+			view := stripANSI(m.View())
+			if !strings.Contains(view, "check npm root -g") || m.setup.enabled["npm"] || lipgloss.Width(view) > width {
+				t.Fatalf("width=%d key=%q\n%s", width, key, view)
+			}
+		}
+		setupKeys(&m, "enter", "enter")
+		if len(m.meta) != 2 {
+			t.Fatalf("healthy sources blocked: %+v", m.meta)
+		}
+	}
+}
+
+func TestEmptyDiscoverySuggestsCheckingPath(t *testing.T) {
+	m := setupFixture(t)
+	stepBatch(&m, inventoryMsg{m.setup, nil})
+	for _, key := range []string{"", "r"} {
+		if key != "" {
+			setupKeys(&m, key)
+		}
+		if !strings.Contains(stripANSI(m.View()), "check PATH") {
+			t.Fatal(stripANSI(m.View()))
+		}
+	}
+}

@@ -38,7 +38,7 @@ type Item struct {
 type Source struct {
 	Manager string
 	Items   []Item
-	Failed  bool
+	Problem string // Static diagnostic. Never expose manager output or environment values.
 }
 
 var commandName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._+@-]*$`)
@@ -111,6 +111,25 @@ func ManagerRoot(ctx context.Context, manager, executable string) string {
 	return ""
 }
 
+const scanTimeout = "timed out · retry"
+
+// Root checks use fixed instructions because a manager may print arbitrary
+// terminal text or private configuration when its query fails.
+func rootProblem(manager string) string {
+	switch manager {
+	case "brew":
+		return "check brew --cellar"
+	case "cargo":
+		return "check Cargo home"
+	case "go":
+		return "check go env GOBIN GOPATH"
+	case "npm":
+		return "check npm root -g"
+	default:
+		return "check install path"
+	}
+}
+
 // Scan probes managers concurrently but returns them in a stable order.
 func Scan(ctx context.Context) []Source {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -124,11 +143,16 @@ func Scan(ctx context.Context) []Source {
 		if err != nil {
 			continue
 		}
-		results = append(results, Source{Manager: manager, Failed: true})
+		results = append(results, Source{Manager: manager, Problem: scanTimeout})
 		go func() {
 			probe, stop := context.WithTimeout(ctx, 4*time.Second)
 			defer stop()
-			done <- inventory(ctx, manager, ManagerRoot(probe, manager, exe))
+			root := ManagerRoot(probe, manager, exe)
+			if probe.Err() != nil {
+				done <- Source{Manager: manager, Problem: scanTimeout}
+				return
+			}
+			done <- inventory(ctx, manager, root)
 		}()
 	}
 	for range results {
@@ -150,16 +174,21 @@ func Scan(ctx context.Context) []Source {
 func inventory(ctx context.Context, manager, root string) Source {
 	s := Source{Manager: manager}
 	if !filepath.IsAbs(root) || strings.IndexFunc(root, unicode.IsControl) >= 0 {
-		s.Failed = true
+		s.Problem = rootProblem(manager)
 		return s
 	}
 	var items []Item
 	if manager == "cargo" {
-		items, s.Failed = cargoItems(root)
+		var invalid bool
+		items, invalid = cargoItems(root)
+		if invalid {
+			s.Problem = "check .crates2.json"
+		}
 	} else {
 		entries, err := os.ReadDir(root)
 		if err != nil && !os.IsNotExist(err) {
-			s.Failed = true
+			s.Problem = "check folder access"
+			return s
 		}
 		var packages []string
 		for _, e := range entries {
@@ -175,7 +204,7 @@ func inventory(ctx context.Context, manager, root string) Source {
 		}
 		for _, pkg := range packages {
 			if ctx.Err() != nil {
-				s.Failed = true
+				s.Problem = scanTimeout
 				break
 			}
 			if !packageName.MatchString(pkg) {
@@ -297,7 +326,7 @@ func cargoItems(root string) ([]Item, bool) {
 	if _, err := os.Stat(file); os.IsNotExist(err) {
 		return nil, false
 	}
-	if json.Unmarshal(read(file), &data) != nil {
+	if json.Unmarshal(read(file), &data) != nil || data.Installs == nil {
 		return nil, true
 	}
 	var items []Item

@@ -36,7 +36,7 @@ func TestHomebrewInventory(t *testing.T) {
 	put(t, filepath.Join(cellar, "bad", "1.0", "INSTALL_RECEIPT.json"), "invalid")
 	t.Setenv("PATH", filepath.Join(cellar, "ripgrep", "2.0.0_1", "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	s := inventory(t.Context(), "brew", cellar)
-	if s.Failed || len(s.Items) != 3 || !s.Items[0].Dependency || !s.Items[1].Dependency {
+	if s.Problem != "" || len(s.Items) != 3 || !s.Items[0].Dependency || !s.Items[1].Dependency {
 		t.Fatal(s)
 	}
 	it := s.Items[2]
@@ -116,7 +116,7 @@ func TestScanIsolatedManagers(t *testing.T) {
 	put(t, filepath.Join(root, "npm"), "#!/bin/sh\necho '"+root+"/lib/node_modules'")
 	put(t, filepath.Join(root, "lib", "node_modules", "jest", "package.json"), `{"name":"jest","bin":"jest.js","version":"2.1"}`)
 	got := Scan(t.Context())
-	if len(got) != 2 || !got[0].Failed || got[1].Failed || len(got[1].Items) != 1 {
+	if len(got) != 2 || got[0].Problem != "check brew --cellar" || got[1].Problem != "" || len(got[1].Items) != 1 {
 		t.Fatal(got)
 	}
 }
@@ -144,5 +144,28 @@ func TestSavedCommandSurvivesNewAliases(t *testing.T) {
 	put(t, filepath.Join(keg, "bin", "example"), "")
 	if it, ok := brew.Current(); !ok || it.Command != "tool" {
 		t.Errorf("Homebrew lost saved command: %+v", it)
+	}
+}
+
+func TestInventoryProblems(t *testing.T) {
+	root := t.TempDir()
+	if s := inventory(t.Context(), "cargo", root); s.Problem != "" {
+		t.Fatal("no crates installed:", s)
+	}
+	put(t, filepath.Join(root, ".crates2.json"), "broken private metadata")
+	put(t, filepath.Join(root, "file"), "")
+	for _, tt := range []struct{ manager, dir, want string }{
+		{"cargo", root, "check .crates2.json"},
+		{"npm", "relative private path", "check npm root -g"},
+		{"go", filepath.Join(root, "file"), "check folder access"},
+	} {
+		if got := inventory(t.Context(), tt.manager, tt.dir); got.Problem != tt.want {
+			t.Errorf("%s: %+v", tt.manager, got)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := inventory(ctx, "go", root); got.Problem != scanTimeout {
+		t.Fatal(got)
 	}
 }

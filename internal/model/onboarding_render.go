@@ -172,12 +172,18 @@ func (m Model) quickContent() setupContent {
 		if !on {
 			count = s.Dim.Render("off")
 		}
-		if src.Failed {
-			count = s.Danger.Render("unavailable")
+		if src.Problem != "" {
+			count = s.Danger.Render(src.Problem)
+			if stride == 2 {
+				count = s.Danger.Render("unavailable")
+			}
 		}
 		right = append(right, setupCell(m.setupMark(i == o.source, on)+label, rightW-lipgloss.Width(count))+count)
 		if stride == 2 {
 			summary := strings.Join(names, " · ")
+			if src.Problem != "" {
+				summary = src.Problem
+			}
 			if summary == "" && on {
 				summary = "No new direct installs"
 			}
@@ -187,7 +193,7 @@ func (m Model) quickContent() setupContent {
 	if o.loading {
 		right = append(right, s.Dim.Render("Reading local package metadata…"))
 	} else if len(o.sources) == 0 {
-		right = append(right, s.Dim.Render("No supported managers found."))
+		right = append(right, s.Dim.Render("No supported managers · check PATH"))
 	}
 	right = append(right, s.Rule.Render(strings.Repeat("─", rightW)))
 	note := "Direct installs only"
@@ -308,7 +314,19 @@ func (m Model) reviewContent() setupContent {
 	if len(m.meta) > 0 {
 		note += s.Dim.Render(fmt.Sprintf("   %d already tracked", len(m.meta)))
 	}
-	lines = append(lines, note, s.Danger.Render(o.message))
+	message := o.message
+	if message == "" {
+		if len(o.sources) == 0 {
+			message = "No supported managers · check PATH"
+		}
+		for _, src := range o.sources {
+			if src.Problem != "" {
+				message = managerLabel(src.Manager) + " · " + src.Problem + "   [s] sources"
+				break
+			}
+		}
+	}
+	lines = append(lines, note, s.Danger.Render(message))
 	return setupContent{lines: lines, y: 2, stride: 1, first: start, count: end - start,
 		hints: []string{m.hint("enter", "track selected"), m.hint("space", "toggle"), m.hint("↑↓", "move"), m.hint("a", "all/clear"), m.hint("esc", "back")}}
 }

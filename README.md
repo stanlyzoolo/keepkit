@@ -146,6 +146,9 @@ Large imports can use up the [GitHub quota](#github-api-and-token).
 
 Press `d` from the main screen to discover more tools later. Review skips
 tracked commands. An existing empty tracker opens normally.
+If a scan fails, press `s` in review to see which manager needs attention.
+Other managers remain available. If none appear, check that your terminal
+can find `brew`, `cargo`, `go` or `npm` on `PATH`.
 
 ### Main screen
 

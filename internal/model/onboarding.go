@@ -77,7 +77,7 @@ func (o *onboarding) receive(sources []discovery.Source, meta []loader.ToolMeta)
 		}
 	}
 	for _, s := range sources {
-		o.enabled[s.Manager] = !s.Failed
+		o.enabled[s.Manager] = s.Problem == ""
 	}
 	if !o.first {
 		if o.page == manualTool {
@@ -331,7 +331,7 @@ func (m *Model) setupKey(msg tea.KeyMsg) tea.Cmd {
 		case "ctrl+d":
 			if !o.loading {
 				for _, src := range o.sources {
-					o.enabled[src.Manager] = !src.Failed
+					o.enabled[src.Manager] = src.Problem == ""
 				}
 				m.trackInput.Blur()
 				o.review()
@@ -366,19 +366,19 @@ func (m *Model) setupKey(msg tea.KeyMsg) tea.Cmd {
 		case " ":
 			if n > 0 {
 				s := o.sources[o.source]
-				if !s.Failed {
+				if s.Problem == "" {
 					o.enabled[s.Manager] = !o.enabled[s.Manager]
 				}
 			}
 		case "a":
 			all := true
 			for _, s := range o.sources {
-				if !s.Failed && !o.enabled[s.Manager] {
+				if s.Problem == "" && !o.enabled[s.Manager] {
 					all = false
 				}
 			}
 			for _, s := range o.sources {
-				o.enabled[s.Manager] = !all && !s.Failed
+				o.enabled[s.Manager] = !all && s.Problem == ""
 			}
 		case "r", "enter":
 			if o.page == chooseSources {
