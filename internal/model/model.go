@@ -939,12 +939,15 @@ func (m *Model) mergeInstalled(msg installedMsg) {
 	// cursor onto its new row after — the selection follows the tool, not
 	// the index. No auto-fetch (don't route through selectMeta).
 	prev, hasSel := m.selectedMeta()
+	hadUpdate := m.hasUpdate(msg.toolName)
 	info := m.versions[msg.toolName]
+	versionChanged := info.Installed != msg.installed
 	info.Installed = msg.installed
 	info.InstalledKnown = true
 	info.InstalledPresent = msg.present
 	m.versions[msg.toolName] = info
-	if hasSel {
+	reordered := hadUpdate != m.hasUpdate(msg.toolName)
+	if hasSel && reordered {
 		m.metaSelected = m.indexOfMeta(prev.Name)
 	}
 	// Phase 2 of a finished update: this is the re-detect its success path
@@ -968,8 +971,12 @@ func (m *Model) mergeInstalled(msg installedMsg) {
 			m.helpViewport.GotoBottom()
 		}
 	}
-	m.setToolsContent()
-	m.briefViewport.SetContent(m.renderCard())
+	if versionChanged || reordered {
+		m.setToolsContent()
+	}
+	if hasSel && prev.Name == msg.toolName {
+		m.briefViewport.SetContent(m.renderCard())
+	}
 }
 
 func (m Model) Init() tea.Cmd {
@@ -1078,7 +1085,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if prev := m.changelogData[msg.toolName]; msg.err == nil || prev.body == "" {
 			m.changelogData[msg.toolName] = msg
 		}
-		m.briefViewport.SetContent(m.renderCard())
+		if t, ok := m.selectedMeta(); ok && t.Name == msg.toolName {
+			m.briefViewport.SetContent(m.renderCard())
+		}
 		return m, nil
 
 	case readmeMsg:
@@ -1106,6 +1115,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// flip hasUpdate and reorder the grouped list, so the cursor must follow
 		// the tool, not the row index (remapped below, no auto-fetch).
 		prev, hasSel := m.selectedMeta()
+		hadUpdate := m.hasUpdate(msg.toolName)
 		// Merge the rate snapshot without clobbering a known value with an
 		// unknown one (cache-hit remote fetches make no request, so carry
 		// Known==false).
@@ -1155,27 +1165,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.repoStatus[msg.toolName] = msg.repoStatus
 			}
 			m.repoCards[msg.toolName] = msg.card
-			if hasSel {
-				m.metaSelected = m.indexOfMeta(prev.Name)
+			// Tools displays the installed version and an update marker.
+			// A new remote tag only changes this list if the marker flips.
+			if hadUpdate != m.hasUpdate(msg.toolName) {
+				if hasSel {
+					m.metaSelected = m.indexOfMeta(prev.Name)
+				}
+				m.setToolsContent()
 			}
-			m.setToolsContent()
-			m.briefViewport.SetContent(m.renderCard())
 		case msg.repoStatus == "rate-limited":
 			// Rate-limited with no card to show: mark the tool so the card can
 			// render "rate limited — press a" instead of a bare failure.
 			m.repoStatus[msg.toolName] = "rate-limited"
-			m.briefViewport.SetContent(m.renderCard())
-		default:
-			if hasSel && prev.Name == msg.toolName {
-				m.briefViewport.SetContent(m.renderCard())
-			}
 		}
-		// A refresh's repo pass has landed (success or error): clear the flag so
-		// the card title drops the "refreshing … data" status back to name+about.
-		// This also halts the tick loop.
-		if msg.toolName == m.refreshingFor {
+		// Drop the spinner before painting the selected card, once.
+		refresh := msg.toolName == m.refreshingFor
+		if refresh {
 			m.refreshingFor = ""
+		}
+		if hasSel && prev.Name == msg.toolName {
 			m.briefViewport.SetContent(m.renderCard())
+		}
+		if refresh {
 			// [r] used to answer nothing at all: success, a rate limit, a 401, a
 			// timeout and a dropped connection were one gesture — the spinner
 			// turns, the card does not change. A failed pass says why; a pass
@@ -2098,11 +2109,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) selectedMeta() (loader.ToolMeta, bool) {
-	filtered := m.filteredMeta()
+	filtered := m.searchMatches()
 	if m.metaSelected < 0 || m.metaSelected >= len(filtered) {
 		return loader.ToolMeta{}, false
 	}
-	return filtered[m.metaSelected], true
+	return filtered[m.metaSelected].meta, true
 }
 
 func (m Model) selectedTool() (loader.Tool, bool) {
@@ -2186,22 +2197,18 @@ func (m Model) searchMatches() []searchMatch {
 		return m.groupMatchesByTag(out)
 	}
 
-	// Stable two-pass partition: updatable rows first, the rest after, each
-	// group keeping its relative (meta.yaml) order. The predicate is exactly
-	// hasUpdate — the same one that renders the ` ↑` suffix, so the group and
-	// the suffix can never disagree.
+	// Keep each partition stable and compare each version pair only once.
+	// Reuse the consumed part of out for tools without an update.
 	grouped := make([]searchMatch, 0, len(out))
+	rest := out[:0]
 	for _, sm := range out {
 		if m.hasUpdate(sm.meta.Name) {
 			grouped = append(grouped, sm)
+		} else {
+			rest = append(rest, sm)
 		}
 	}
-	for _, sm := range out {
-		if !m.hasUpdate(sm.meta.Name) {
-			grouped = append(grouped, sm)
-		}
-	}
-	return grouped
+	return append(grouped, rest...)
 }
 
 func (m *Model) setStatus(s string) tea.Cmd {

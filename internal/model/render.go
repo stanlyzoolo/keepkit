@@ -2047,7 +2047,9 @@ func panelRow(y, vpHeight int) int {
 
 func (m Model) hasUpdate(toolName string) bool {
 	vi, ok := m.versions[toolName]
-	return ok && version.IsNewer(vi.Installed, vi.Latest)
+	// During startup many rows have only one side of the comparison.
+	return ok && vi.Installed != "" && vi.Latest != "" && vi.Installed != vi.Latest &&
+		version.IsNewer(vi.Installed, vi.Latest)
 }
 
 // panelContentStartX returns the first screen column of the given panel's

@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,5 +121,44 @@ func TestStartupFastNavigation(t *testing.T) {
 	m.metaSelected = 42
 	if m.autoFetchCmdsForSelected() != nil || q.notes.waiting[0].name != m.tools[42].Name || q.readme.waiting[0].name != m.tools[42].Name {
 		t.Fatal("revisit must promote waiting documents without duplicating requests")
+	}
+}
+
+// Isolate the event-loop work of merging startup checks from subprocesses,
+// network latency and terminal I/O. Every eighth tool has an update.
+func BenchmarkStartupMerges(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		m := startupCollection(64)
+		stepBatch(&m, tea.WindowSizeMsg{Width: 120, Height: 32})
+		for i, t := range m.tools {
+			latest := "1.0.0"
+			if i%8 == 0 {
+				latest = "2.0.0"
+			}
+			stepBatch(&m, installedMsg{toolName: t.Name, installed: "1.0.0", present: true})
+			stepBatch(&m, remoteMsg{toolName: t.Name, latest: latest, conclusive: true})
+		}
+		if m.updateCount() != 8 {
+			b.Fatal("missing updates")
+		}
+	}
+}
+
+func TestBackgroundResultsPreserveUnchangedPanels(t *testing.T) {
+	m := startupCollection(2)
+	stepBatch(&m, tea.WindowSizeMsg{Width: 120, Height: 30})
+	name := m.tools[1].Name
+	m.briefViewport.SetContent("visible card")
+	stepBatch(&m, installedMsg{toolName: name, installed: "1.0.0", present: true})
+	m.toolsViewport.SetContent("unchanged list")
+	stepBatch(&m, remoteMsg{toolName: name, latest: "v1.0.0", conclusive: true})
+	stepBatch(&m, changelogMsg{toolName: name, body: "other notes"})
+	if !strings.Contains(m.toolsViewport.View(), "unchanged list") || !strings.Contains(m.briefViewport.View(), "visible card") {
+		t.Fatal("unrelated result rebuilt unchanged panels")
+	}
+	stepBatch(&m, remoteMsg{toolName: name, latest: "v2.0.0", conclusive: true})
+	if m.metaSelected != 1 || !strings.Contains(m.toolsViewport.View(), "↑") || !strings.Contains(m.briefViewport.View(), "visible card") {
+		t.Fatal("new update must reorder the list and preserve the selected card")
 	}
 }
