@@ -379,7 +379,7 @@ func runProbe(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
-	proc.DetachTTY(cmd)
+	proc.PrepareProbe(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", err

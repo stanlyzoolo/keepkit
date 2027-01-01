@@ -70,8 +70,7 @@ func read(path string) []byte {
 func query(ctx context.Context, exe string, args ...string) string {
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ANALYTICS=1", "GOTOOLCHAIN=local", "NPM_CONFIG_OFFLINE=true", "NPM_CONFIG_UPDATE_NOTIFIER=false")
-	cmd.WaitDelay = 250 * time.Millisecond
-	proc.DetachTTY(cmd)
+	proc.PrepareProbe(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return ""

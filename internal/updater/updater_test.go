@@ -3,10 +3,12 @@ package updater
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stanlyzoolo/keepkit/internal/loader"
 )
@@ -1185,4 +1187,15 @@ func equalStrings(a, b []string) bool {
 
 func join(argv []string) string {
 	return strings.Join(argv, " ")
+}
+
+func TestProbeInheritedOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	start := time.Now()
+	_, err := runProbe("sh", "-c", "sleep 2 & echo incomplete")
+	if !errors.Is(err, exec.ErrWaitDelay) || time.Since(start) > time.Second {
+		t.Fatalf("inherited pipe took %v, error %v", time.Since(start), err)
+	}
 }

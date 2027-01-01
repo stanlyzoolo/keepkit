@@ -69,7 +69,7 @@ func InstalledVersion(t loader.Tool) (string, bool) {
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 		// Detached from the controlling terminal: a tool that ignores
 		// --version/-V and starts a TUI must not reach keepkit's screen.
-		proc.DetachTTY(cmd)
+		proc.PrepareProbe(cmd)
 		out, err := cmd.CombinedOutput()
 		cancel()
 		// The tool ignored the flag and booted its own TUI (the same signature
@@ -143,7 +143,7 @@ func cargoListVersion(binName string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "cargo", "install", "--list")
-	proc.DetachTTY(cmd)
+	proc.PrepareProbe(cmd)
 	out, err := cmd.Output()
 	if err != nil {
 		return ""
