@@ -31,7 +31,9 @@ func (m Model) View() string {
 	layout := lipgloss.JoinVertical(lipgloss.Left, body, m.renderStatusBar())
 	if m.overlayVisible() {
 		fg := m.renderAPIStatus()
-		if m.mode == modeHotkeys {
+		if m.mode == modeBatch {
+			fg = m.renderBatch()
+		} else if m.mode == modeHotkeys {
 			fg = m.renderHotkeys()
 		}
 		layout = ui.PlaceOverlay(layout, fg, m.sty().OverlayDim)
@@ -44,6 +46,9 @@ func (m Model) View() string {
 func (m Model) renderStatusBar() string {
 	s := m.sty()
 	style := s.StatusBar.Width(m.width - 2)
+	if m.mode == modeBatch {
+		return style.Render(m.batchHints())
+	}
 	if m.mode == modeSearch {
 		return style.Render(fmt.Sprintf(
 			"%s %s  %d/%d  %s  %s  %s",

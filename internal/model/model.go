@@ -354,6 +354,7 @@ type Model struct {
 	// again (the buffer survives until the next update starts). updateOutcome is
 	// that session's terminal state, rendered as a block under the buffer; it is
 	// reset with the buffer, so the two can never describe different sessions.
+	batch         updateBatch
 	updatingFor   string
 	updatePlan    updater.Plan
 	updateTarget  string
@@ -909,6 +910,46 @@ func (m *Model) recordUpdateOutcome(msg updateDoneMsg) {
 		msg.tool, m.updatePlan.Manager, msg.err, tailLines(m.updateLog, 5))
 }
 
+// mergeInstalled refreshes the list and the selected card after a local probe.
+func (m *Model) mergeInstalled(msg installedMsg) {
+	// A version merge can flip hasUpdate and reorder the grouped list, so
+	// capture the selected tool by name before the merge and remap the
+	// cursor onto its new row after — the selection follows the tool, not
+	// the index. No auto-fetch (don't route through selectMeta).
+	prev, hasSel := m.selectedMeta()
+	info := m.versions[msg.toolName]
+	info.Installed = msg.installed
+	info.InstalledKnown = true
+	info.InstalledPresent = msg.present
+	m.versions[msg.toolName] = info
+	if hasSel {
+		m.metaSelected = m.indexOfMeta(prev.Name)
+	}
+	// Phase 2 of a finished update: this is the re-detect its success path
+	// fired, and the only thing that knows whether the version actually moved
+	// — a manager can exit zero having done nothing. Guarded on the outcome's
+	// own name and on not being answered yet, since this handler fires for
+	// every tracked tool at startup and again on any [r] refresh.
+	//
+	// Strictly *after* the cursor remap above: showsUpdateLog() asks
+	// selectedMeta(), which reads metaSelected against filteredMeta() — and the
+	// merge two lines up is exactly what flips hasUpdate and re-partitions that
+	// list. Evaluated before the remap, the stale index names a different tool,
+	// so the panel repaint is skipped for the tool that just updated (it leaves
+	// the top partition) or fires for one merely sitting at its old row.
+	if m.updateOutcome.tool == msg.toolName && !m.updateOutcome.verified {
+		m.updateOutcome.verified = true
+		m.updateOutcome.now = msg.installed
+		m.updateOutcome.nowPresent = msg.present
+		if m.showsUpdateLog() {
+			m.setHelpContent()
+			m.helpViewport.GotoBottom()
+		}
+	}
+	m.setToolsContent()
+	m.briefViewport.SetContent(m.renderCard())
+}
+
 func (m Model) Init() tea.Cmd {
 	cmds := make([]tea.Cmd, 0, len(m.tools)*2+1)
 	// Seed the rate-limit signal up front; on warm-cache starts remote fetches
@@ -962,43 +1003,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case installedMsg:
-		// A version merge can flip hasUpdate and reorder the grouped list, so
-		// capture the selected tool by name before the merge and remap the
-		// cursor onto its new row after — the selection follows the tool, not
-		// the index. No auto-fetch (don't route through selectMeta).
-		prev, hasSel := m.selectedMeta()
-		info := m.versions[msg.toolName]
-		info.Installed = msg.installed
-		info.InstalledKnown = true
-		info.InstalledPresent = msg.present
-		m.versions[msg.toolName] = info
-		if hasSel {
-			m.metaSelected = m.indexOfMeta(prev.Name)
+		// A refresh begun before the command must not overwrite its result.
+		// The batch uses its own post-command probe for the active tool.
+		if m.batch.active() && msg.toolName == m.updateLogFor {
+			return m, nil
 		}
-		// Phase 2 of a finished update: this is the re-detect its success path
-		// fired, and the only thing that knows whether the version actually moved
-		// — a manager can exit zero having done nothing. Guarded on the outcome's
-		// own name and on not being answered yet, since this handler fires for
-		// every tracked tool at startup and again on any [r] refresh.
-		//
-		// Strictly *after* the cursor remap above: showsUpdateLog() asks
-		// selectedMeta(), which reads metaSelected against filteredMeta() — and the
-		// merge two lines up is exactly what flips hasUpdate and re-partitions that
-		// list. Evaluated before the remap, the stale index names a different tool,
-		// so the panel repaint is skipped for the tool that just updated (it leaves
-		// the top partition) or fires for one merely sitting at its old row.
-		if m.updateOutcome.tool == msg.toolName && !m.updateOutcome.verified {
-			m.updateOutcome.verified = true
-			m.updateOutcome.now = msg.installed
-			m.updateOutcome.nowPresent = msg.present
-			if m.showsUpdateLog() {
-				m.setHelpContent()
-				m.helpViewport.GotoBottom()
-			}
-		}
-		m.setToolsContent()
-		m.briefViewport.SetContent(m.renderCard())
+		m.mergeInstalled(msg)
 		return m, nil
+
+	case batchPlanMsg:
+		cmd = m.acceptBatchPlan(msg)
+		return m, cmd
+
+	case batchVerifiedMsg:
+		cmd = m.acceptBatchVerification(msg)
+		return m, cmd
 
 	case changelogMsg:
 		if msg.toolName == m.changelogLoadingFor {
@@ -1364,6 +1383,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitForChunkCmd(msg.tool, msg.ch)
 
 	case updateDoneMsg:
+		if m.mode == modeBatch {
+			cmd = m.batchCommandDone(msg)
+			return m, cmd
+		}
 		// The update subprocess finished. Clear the guard regardless of outcome
 		// so a new update can start and the spinner.TickMsg loop stops
 		// rescheduling itself; the live log in [3] survives until the next
@@ -1475,6 +1498,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return flushPendingLaunch(m.updateConfirmUpdate(msg))
 		case modeAPIStatus, modeTokenInput:
 			return flushPendingLaunch(m.updateAPIStatus(msg))
+		case modeBatch:
+			cmd = m.batchKey(msg.String())
+			return flushPendingLaunch(m, cmd)
 		case modeHotkeys:
 			return flushPendingLaunch(m.updateHotkeys(msg))
 		}
@@ -1908,6 +1934,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 			}
+
+		case "4":
+			cmd = m.openUpdates()
+			return m, cmd
 
 		case "a":
 			// Open the API-status overlay and refresh the rate numbers on demand

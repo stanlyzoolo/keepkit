@@ -33,6 +33,7 @@ const (
 	modeAPIStatus                // "a": rate-limit / token overlay
 	modeTokenInput               // "e" inside the overlay: masked token entry
 	modeHotkeys                  // "?": static hotkeys-help overlay
+	modeBatch                    // "4": select, review and run tool updates
 )
 
 // apiOverlayVisible reports whether the API-status overlay is on screen —
@@ -42,11 +43,10 @@ func (m Model) apiOverlayVisible() bool {
 }
 
 // overlayVisible reports whether any modal overlay is composited over the
-// layout — the [a] API-status overlay (incl. token entry) or the [?] hotkeys
-// overlay. It is the single "modal on screen" predicate for View() and the
+// layout. It is the single "modal on screen" predicate for View() and the
 // mouse gate, so a new overlay only has to extend this one helper.
 func (m Model) overlayVisible() bool {
-	return m.apiOverlayVisible() || m.mode == modeHotkeys
+	return m.apiOverlayVisible() || m.mode == modeHotkeys || m.mode == modeBatch
 }
 
 // updateHotkeys handles keys while the [?] hotkeys overlay is open: esc, q, or
@@ -415,6 +415,34 @@ func flushPendingLaunch(mdl tea.Model, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.setStatus(launchFallbackStatus(name)), execToolCmd(name, command))
 }
 
+// beginUpdate starts a confirmed plan. Single and batch updates share the
+// same process guard, terminal log and timeout.
+func (m *Model) beginUpdate(target string) tea.Cmd {
+	m.updatingFor = target
+	m.updateLog = nil
+	m.updateLogFor = target
+	// The previous session's terminal block goes with its buffer: the two are
+	// rendered as one thing, so a stale "✓ finished" left under a log that has
+	// just started would read as this update having already ended.
+	m.updateOutcome = updateOutcome{}
+	// keepkit's own log owns [3] under every selection — an untracked keepkit
+	// has no row of its own (see showsUpdateLog) — while a tool's log is
+	// per-tool sticky, so taking the single buffer over also releases a
+	// finished self-update's claim on the panel. Read off selfUpdating(), which
+	// is updatingFor (just set to target) through the feature's version gate:
+	// with the self-update off, keepkit's row keeps the same per-tool stickiness
+	// as any other row.
+	m.selfUpdateLog = m.selfUpdating()
+	m.briefViewport.SetContent(m.renderCard())
+	// Text-change transition: [3] switches from help to the live log, so
+	// the entry index empties and any spotlight cursor resets.
+	m.setHelpContent()
+	return tea.Batch(
+		m.spinner.Tick,
+		startUpdateCmd(m.updatePlan, target),
+	)
+}
+
 // updateConfirmUpdate handles the modeConfirmUpdate dialog (modeled on
 // modeConfirmUntrack): enter launches the update — set updatingFor, reset the
 // live log to the target, and fire the streaming command plus the spinner tick;
@@ -433,29 +461,8 @@ func (m Model) updateConfirmUpdate(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if target == "" {
 			return m, nil
 		}
-		m.updatingFor = target
-		m.updateLog = nil
-		m.updateLogFor = target
-		// The previous session's terminal block goes with its buffer: the two are
-		// rendered as one thing, so a stale "✓ finished" left under a log that has
-		// just started would read as this update having already ended.
-		m.updateOutcome = updateOutcome{}
-		// keepkit's own log owns [3] under every selection — an untracked keepkit
-		// has no row of its own (see showsUpdateLog) — while a tool's log is
-		// per-tool sticky, so taking the single buffer over also releases a
-		// finished self-update's claim on the panel. Read off selfUpdating(), which
-		// is updatingFor (just set to target) through the feature's version gate:
-		// with the self-update off, keepkit's row keeps the same per-tool stickiness
-		// as any other row.
-		m.selfUpdateLog = m.selfUpdating()
-		m.briefViewport.SetContent(m.renderCard())
-		// Text-change transition: [3] switches from help to the live log, so
-		// the entry index empties and any spotlight cursor resets.
-		m.setHelpContent()
-		return m, tea.Batch(
-			m.spinner.Tick,
-			startUpdateCmd(m.updatePlan, target),
-		)
+		cmd := m.beginUpdate(target)
+		return m, cmd
 	default:
 		// esc or any other key cancels. The plan goes with the target: the two
 		// are written together at the single detect site and read together by the
