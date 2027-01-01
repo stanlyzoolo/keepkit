@@ -45,6 +45,9 @@ func (b updateBatch) shortcuts() []batchShortcut {
 		add("esc", "back", "Change the selection without running commands")
 	case batchRunning, batchVerifying:
 		add("s", "stop after this tool", "Finish this tool and skip the remaining updates")
+		if b.phase == batchRunning && b.showKeys {
+			add("s → x", "abort", "Force stop a stuck command. Installation may be incomplete.")
+		}
 	case batchReport:
 		add("↑↓", "scroll", "Read the report with the arrows or j/k")
 		if b.count(batchFailed) > 0 {
@@ -85,6 +88,17 @@ func (m Model) batchHints() string {
 func (m Model) batchFooter() string {
 	b, s, w := m.batch, m.sty(), m.batchWidth()
 	if b.stopping {
+		if b.phase == batchRunning {
+			if b.cancel == nil {
+				return ansi.Truncate("Cancelling command…", w, "…")
+			}
+			warning := s.Danger.Render("[x] abort now")
+			line := "Stopping after the current tool  " + warning
+			if lipgloss.Width(line) > w {
+				return ansi.Truncate("Stopping…  "+warning, w, "…")
+			}
+			return line
+		}
 		return ansi.Truncate("Stopping after the current tool", w, "…")
 	}
 	keys := b.shortcuts()

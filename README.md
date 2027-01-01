@@ -234,6 +234,11 @@ The bottom of the dialog shows the available shortcuts for each step. Press
    review the commands. Scroll with `j` / `k`. Press `esc` to go back.
 3. Press `y` to run the reviewed commands one at a time. A failure leaves the
    remaining queue running. Press `s` to stop after the current tool.
+   For a stuck command, press `s` and then `x` to force it to stop.
+   This can leave an installation incomplete. After a forced stop or a
+   10-minute timeout, KeepKit checks the installed version and stops the queue.
+   Check the package manager before retrying. Detached processes and children
+   of Windows command wrappers may still be running.
 4. The report lists verified upgrades, failures and skipped tools. Press `r` to
    check only failed tools again, then `y` to confirm the new plan. Press `esc`
    to return to the collection.

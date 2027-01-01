@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -447,10 +448,15 @@ func (m *Model) beginUpdate(target string) tea.Cmd {
 	// Text-change transition: [3] switches from help to the live log, so
 	// the entry index empties and any spotlight cursor resets.
 	m.setHelpContent()
-	return tea.Batch(
-		m.spinner.Tick,
-		startUpdateCmd(m.updatePlan, target),
-	)
+	var run tea.Cmd
+	if m.mode == modeBatch {
+		ctx, cancel := context.WithCancel(context.Background())
+		m.batch.cancel = cancel
+		run = runUpdateCmd(ctx, m.updatePlan, target, updateTimeout)
+	} else {
+		run = startUpdateCmd(m.updatePlan, target)
+	}
+	return tea.Batch(m.spinner.Tick, run)
 }
 
 // updateConfirmUpdate handles the modeConfirmUpdate dialog (modeled on

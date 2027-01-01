@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -50,6 +51,7 @@ type updateBatch struct {
 	showKeys                bool
 	keysOffset              int
 	stopping                bool
+	cancel                  context.CancelFunc
 	generation              uint64
 }
 
@@ -126,6 +128,12 @@ func (m *Model) batchKey(key string) tea.Cmd {
 	}
 	if b.active() {
 		switch key {
+		case "x":
+			// A separate key prevents a repeated stop key from killing a manager.
+			if b.stopping && b.phase == batchRunning && b.cancel != nil {
+				b.cancel()
+				b.cancel = nil
+			}
 		case "s", "esc", "q", "ctrl+c":
 			b.showKeys = false
 			b.stopping = true
@@ -315,11 +323,20 @@ func (m *Model) batchCommandDone(msg updateDoneMsg) tea.Cmd {
 	if b.phase != batchRunning || msg.tool != m.updatingFor {
 		return nil
 	}
+	if b.cancel != nil {
+		b.cancel()
+		b.cancel = nil
+	}
 	m.updatingFor = ""
 	m.recordUpdateOutcome(msg)
 	m.briefViewport.SetContent(m.renderCard())
 	item := &b.items[b.current]
-	if msg.err != nil {
+	if interruptionReason(msg.err) != "" {
+		// The package may already have changed on disk. Check before
+		// offering a retry, and do not start a second manager.
+		b.stopping = true
+		b.showKeys = false
+	} else if msg.err != nil {
 		item.result = batchFailed
 		item.detail = msg.err.Error()
 		if tail := tailLines(m.updateLog, 2); tail != "" {
@@ -357,5 +374,19 @@ func (m *Model) acceptBatchVerification(msg batchVerifiedMsg) tea.Cmd {
 		item.result = batchOK
 		item.detail = item.from + " → " + msg.installed
 	}
+	if reason := interruptionReason(m.updateOutcome.err); reason != "" {
+		item.detail = reason + " · " + item.detail
+	}
 	return m.runNextBatchItem()
+}
+
+func interruptionReason(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	default:
+		return ""
+	}
 }
