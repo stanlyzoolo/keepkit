@@ -24,6 +24,9 @@ func (m Model) View() string {
 		return "Loading..."
 	}
 
+	if m.setup != nil {
+		return m.renderSetup()
+	}
 	left := m.renderTools()
 	middle := m.renderBrief()
 	right := m.renderHelp()
@@ -616,7 +619,7 @@ func (m Model) renderHotkeys() string {
 			{"1/2/3 ←/→", "focus panel"},
 			{"4", "batch updates"},
 			{"esc/q", "back / quit"},
-			{"t", "track a repo"},
+			{"t / d", "track / discover"},
 			{"u", "untrack selected"},
 			{"m", "rename selected"},
 			{"a", "api usage"},
@@ -1097,7 +1100,7 @@ func (m Model) buildToolRows() (string, []int, []int) {
 		if m.mode == modeSearch {
 			sb.WriteString(s.Note.Render("  no matches.") + "\n")
 		} else {
-			sb.WriteString(s.Note.Render("  no tools tracked.\n  press t to add one.") + "\n")
+			sb.WriteString(s.Note.Render("  no tools tracked.\n  d discover · t add") + "\n")
 		}
 	}
 
@@ -1504,7 +1507,7 @@ func (m Model) buildCard() (string, map[int]string) {
 	s := m.sty()
 	links := make(map[int]string)
 	if len(m.meta) == 0 {
-		return indentLines(s.Note.Render("no tools tracked.\npress t to add one.")), links
+		return indentLines(s.Note.Render("no tools tracked.\nd discover · t add")), links
 	}
 
 	t, ok := m.selectedTool()

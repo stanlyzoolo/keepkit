@@ -358,6 +358,7 @@ type Model struct {
 	// that session's terminal state, rendered as a block under the buffer; it is
 	// reset with the buffer, so the two can never describe different sessions.
 	batch         updateBatch
+	setup         *onboarding
 	updatingFor   string
 	updatePlan    updater.Plan
 	updateTarget  string
@@ -964,6 +965,9 @@ func (m *Model) mergeInstalled(msg installedMsg) {
 }
 
 func (m Model) Init() tea.Cmd {
+	if m.setup != nil {
+		return m.setup.scanCmd()
+	}
 	cmds := make([]tea.Cmd, 0, len(m.tools)*2+1)
 	// Seed the rate-limit signal up front; on warm-cache starts remote fetches
 	// make no request, so this is the only observation that populates m.rate.
@@ -990,7 +994,7 @@ func (m Model) Init() tea.Cmd {
 	if mt, ok := m.selectedMeta(); ok && m.helpMode == helpModeHelp {
 		cached := m.helpCache[mt.Name]
 		if cached[helpModeHelp] == "" {
-			cmds = append(cmds, fetchHelpCmd(mt.Name, helpModeHelp))
+			cmds = append(cmds, helpForTool(mt, helpModeHelp))
 		}
 	}
 	if t, ok := m.selectedTool(); ok && t.GitHub != "" {
@@ -1012,7 +1016,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 
 	switch msg := msg.(type) {
+	case inventoryMsg:
+		if m.setup != nil && msg.owner == m.setup {
+			m.setup.receive(msg.sources, m.meta)
+		}
+		return m, nil
 	case tea.MouseMsg:
+		if m.mode == modeDiscover {
+			cmd = m.setupMouse(msg)
+			return flushPendingLaunch(m, cmd)
+		}
 		next, cmd, handled := m.buttonMouse(msg)
 		if handled {
 			return next, cmd
@@ -1501,6 +1514,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// see the pendingLaunchName field doc. While the mode stays open the
 		// wrapper is a no-op.
 		switch m.mode {
+		case modeDiscover:
+			cmd = m.setupKey(msg)
+			return flushPendingLaunch(m, cmd)
 		case modeEditNote:
 			return flushPendingLaunch(m.updateNoteEdit(msg))
 		case modeEditTags:
@@ -1802,6 +1818,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					prefill := m.lastRun[mt.Name]
 					if prefill == "" {
 						prefill = mt.Name
+						if mt.Install != nil {
+							it, ok := mt.Install.Current()
+							if !ok || it.Path == "" {
+								m.mode = modeNormal
+								cmd = m.setStatus("No executable for this installation")
+								return m, cmd
+							}
+							prefill = launchPath(it.Path)
+						}
 					}
 					m.runInput.SetValue(prefill)
 					m.runInput.CursorEnd()
@@ -1879,6 +1904,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// keys of their own (# tags, enter update) and freed all three to mean
 		// one thing everywhere, which is what lets the bar carry a single
 		// focus-independent list instead of three per-focus ones.
+		case "d":
+			if m.updatingFor != "" {
+				cmd = m.setStatus(updateBusyStatus)
+				return m, cmd
+			}
+			m.openDiscovery(false)
+			return m, m.setup.scanCmd()
 		case "t":
 			m.mode = modeTrack
 			m.trackInput.SetValue("")
@@ -2539,7 +2571,7 @@ func (m *Model) switchHelpMode(mode int) tea.Cmd {
 	if m.helpCache[mt.Name][mode] == "" {
 		m.helpLoadingFor = mt.Name
 		m.setHelpContent()
-		return fetchHelpCmd(mt.Name, mode)
+		return helpForTool(mt, mode)
 	}
 	m.setHelpContent()
 	m.helpViewport.GotoTop()

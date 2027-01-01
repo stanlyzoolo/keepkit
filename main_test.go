@@ -190,3 +190,21 @@ func TestConfigDirIsolated(t *testing.T) {
 		t.Error("loader config override is empty — tests can write the real meta.yaml")
 	}
 }
+
+func TestFirstRunRequiresAbsentTracker(t *testing.T) {
+	t.Cleanup(loader.SetConfigDirForTesting(t.TempDir()))
+	frame := func() string {
+		m := newRootModel(nil, "dev")
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		return next.View()
+	}
+	if !strings.Contains(frame(), "Finding installed tools") {
+		t.Fatal("missed first run")
+	}
+	if err := loader.SaveMeta([]loader.ToolMeta{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(frame(), "Finding installed tools") {
+		t.Fatal("reopened on intentionally empty tracker")
+	}
+}

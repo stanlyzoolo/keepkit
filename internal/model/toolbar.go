@@ -70,6 +70,14 @@ func (m Model) renderToolbar() string {
 	return s.StatusBar.Width(w).Render(left + gap + palette + m.buttonText(themeImage, b) + " ")
 }
 
+func (m *Model) openUpdates() tea.Cmd {
+	if m.updatingFor != "" {
+		return m.setStatus(updateBusyStatus)
+	}
+	m.openBatch()
+	return nil
+}
+
 func (m Model) themeIsDark() bool {
 	if m.themeIndex == 0 {
 		return m.darkBG
@@ -112,12 +120,18 @@ func (m *Model) themeKey(key string) tea.Cmd {
 		m.previewTheme((m.themeIndex + len(ui.Presets) - 1) % len(ui.Presets))
 	case "enter":
 		m.mode = modeNormal
+		if m.setup != nil {
+			m.mode = modeDiscover
+		}
 		if err := loader.SaveTheme(ui.Presets[m.themeIndex].Name); err != nil {
 			return m.setStatus("Theme applied for this session · could not save preference")
 		}
 	case "esc", "q", "T", "ctrl+c":
 		m.previewTheme(m.previousTheme)
 		m.mode = modeNormal
+		if m.setup != nil {
+			m.mode = modeDiscover
+		}
 		if key == "ctrl+c" {
 			return tea.Quit
 		}

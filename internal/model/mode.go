@@ -34,6 +34,7 @@ const (
 	modeTokenInput               // "e" inside the overlay: masked token entry
 	modeHotkeys                  // "?": static hotkeys-help overlay
 	modeBatch                    // "4": select, review and run tool updates
+	modeDiscover
 	modeTheme // "T": preview and save a color theme
 )
 

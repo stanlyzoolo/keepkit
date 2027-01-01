@@ -460,7 +460,7 @@ func (m *Model) autoFetchCmdsForSelected() tea.Cmd {
 		case m.helpCache[mt.Name][m.helpMode] == "":
 			m.helpLoadingFor = mt.Name
 			m.setHelpContent()
-			cmds = append(cmds, fetchHelpCmd(mt.Name, m.helpMode))
+			cmds = append(cmds, helpForTool(mt, m.helpMode))
 		default:
 			m.setHelpContent()
 			m.helpViewport.GotoTop()
@@ -635,6 +635,11 @@ func streamLines(r io.Reader, emit func(text string, replace bool)) {
 }
 
 func fetchHelpCmd(name string, mode int) tea.Cmd {
+	return helpForTool(loader.ToolMeta{Name: name}, mode)
+}
+
+func helpForTool(mt loader.ToolMeta, mode int) tea.Cmd {
+	name := mt.Name
 	return safeCmd("fetchHelpCmd", func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -643,6 +648,19 @@ func fetchHelpCmd(name string, mode int) tea.Cmd {
 		var err error
 		sawTakeover := false
 
+		binary := name
+		if mt.Install != nil {
+			nameOnDisk := mt.Install.Command
+			if mode == helpModeMan {
+				binary = nameOnDisk
+			} else {
+				it, ok := mt.Install.Current()
+				if !ok || it.Path == "" {
+					return helpOutputMsg{toolName: name, mode: mode, err: errors.New("no executable for this installation")}
+				}
+				binary = it.Path
+			}
+		}
 		modeLabel := "--help"
 		if mode == helpModeMan {
 			modeLabel = "man"
@@ -655,7 +673,7 @@ func fetchHelpCmd(name string, mode int) tea.Cmd {
 		// that answers --help/-h/help by booting its own TUI would otherwise
 		// grab /dev/tty and shred keepkit's screen (see internal/proc).
 		if mode == helpModeMan {
-			cmd := exec.CommandContext(ctx, "man", name)
+			cmd := exec.CommandContext(ctx, "man", binary)
 			cmd.Env = append(os.Environ(), "MANPAGER=cat", "MANWIDTH=80", "TERM=dumb")
 			proc.DetachTTY(cmd)
 			output, err = cmd.Output()
@@ -664,7 +682,7 @@ func fetchHelpCmd(name string, mode int) tea.Cmd {
 				if ctx.Err() != nil {
 					break
 				}
-				cmd := exec.CommandContext(ctx, name, args...)
+				cmd := exec.CommandContext(ctx, binary, args...)
 				proc.DetachTTY(cmd)
 				out, e := cmd.CombinedOutput()
 				err = e

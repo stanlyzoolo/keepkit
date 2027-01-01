@@ -163,7 +163,13 @@ func runTUI() {
 // it would leave the self-update feature silently dead in every shipped binary,
 // which is exactly what TestNewRootModelInjectsAppVersion is there to catch.
 func newRootModel(meta []loader.ToolMeta, ver string) model.Model {
-	return model.New(meta).WithAppVersion(ver)
+	m := model.New(meta).WithAppVersion(ver)
+	if len(meta) == 0 {
+		if _, err := os.Stat(loader.MetaPath()); os.IsNotExist(err) {
+			return m.WithFirstRun()
+		}
+	}
+	return m
 }
 
 // restarter is the one thing runTUI reads off the model p.Run() returns. It is

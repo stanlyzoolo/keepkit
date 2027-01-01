@@ -357,11 +357,3 @@ func (m *Model) acceptBatchVerification(msg batchVerifiedMsg) tea.Cmd {
 	}
 	return m.runNextBatchItem()
 }
-
-func (m *Model) openUpdates() tea.Cmd {
-	if m.updatingFor != "" {
-		return m.setStatus(updateBusyStatus)
-	}
-	m.openBatch()
-	return nil
-}
