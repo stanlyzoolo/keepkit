@@ -546,7 +546,9 @@ makes the check free. Token: `GITHUB_TOKEN` from the environment always wins ove
   The card shows "rate limited — press [a]" and already-loaded data is not erased.
 - **The cache** (`cache.json`, 24h TTL): every read-modify-write goes through
   `updateCacheEntry(repo, mutate)` — under a mutex, re-read from disk, merge, write
-  back; parallel startup goroutines never clobber each other's repositories. `mutate`
+  back. `SaveCache` writes a private temporary file alongside `cache.json`, closes
+  it and renames it into place. Readers can use the previous complete snapshot
+  during a write. The mutex serializes merges within a single process. `mutate`
   always mutates a copy of the existing entry instead of building a `CacheEntry{…}`
   literal — a literal silently drops the fields that writer does not know about. The
   README and the self-check each have their own freshness timestamp

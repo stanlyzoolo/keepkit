@@ -982,6 +982,9 @@ func LoadCache() Cache {
 		logx.Errorf("version.LoadCache: parse %s: %v", path, err)
 		return Cache{}
 	}
+	if c == nil { // JSON null is valid but cannot accept a map assignment.
+		return Cache{}
+	}
 	return c
 }
 
@@ -1054,7 +1057,27 @@ func SaveCache(c Cache) {
 		logx.Errorf("version.SaveCache: marshal: %v", err)
 		return
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := replaceCache(path, data); err != nil {
 		logx.Errorf("version.SaveCache: write %s: %v", path, err)
 	}
+}
+
+// Readers do not take cacheMu. Publish only a closed, complete file, on
+// the same filesystem as the destination. A failed write leaves the old
+// snapshot available, including cached READMEs from private repositories.
+func replaceCache(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".cache-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) //nolint:errcheck
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }
