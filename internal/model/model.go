@@ -261,6 +261,7 @@ type updateOutcome struct {
 	verified      bool   // the post-update re-detect landed
 	was, now      string // installed version before / after
 	nowPresent    bool
+	imported      bool
 }
 
 type Model struct {
@@ -905,12 +906,14 @@ func (m Model) acceptsUpdateDetect(msg updateDetectedMsg) bool {
 // The update argv never carries the token and msg.err is an exec/exit error, so
 // the log line stays token-free.
 func (m *Model) recordUpdateOutcome(msg updateDoneMsg) {
+	tool, _ := m.toolByName(msg.tool)
 	m.updateOutcome = updateOutcome{
-		tool:    msg.tool,
-		manager: m.updatePlan.Manager,
-		elapsed: msg.elapsed,
-		err:     msg.err,
-		was:     m.versions[msg.tool].Installed,
+		imported: tool.Install != nil,
+		tool:     msg.tool,
+		manager:  m.updatePlan.Manager,
+		elapsed:  msg.elapsed,
+		err:      msg.err,
+		was:      m.versions[msg.tool].Installed,
 	}
 	if m.showsUpdateLog() {
 		m.setHelpContent()

@@ -244,6 +244,10 @@ each successful command and reports an unchanged or partial upgrade as a failure
 
 ### Updating one tool
 
+Panel 3 reports the command result first, then the version found on disk.
+A warning means the version stayed the same or KeepKit could not verify the
+change. A downgrade or missing installation is marked with `✕`.
+
 ![in-TUI update — the card puts the installed version against the latest release, enter detects the package manager and asks to confirm its command, and the manager's output streams into panel [3] until it reports the outcome and the version keepkit verified afterwards](demo/update.gif)
 
 When the installed version lags behind the latest release (the `↑` marker), press

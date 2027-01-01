@@ -2422,7 +2422,7 @@ func (m Model) updateOutcomeBlock() string {
 		lines = append(lines, single(o.err.Error(), s.Text, "  ")...)
 	}
 	if o.verified {
-		text, kind := updateVerifyLine(o.tool, o.was, o.now, o.nowPresent)
+		text, kind := updateVerifyLine(o)
 		style := s.Ok
 		switch kind {
 		case outcomeWarn:

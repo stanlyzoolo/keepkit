@@ -105,3 +105,16 @@ func TestQueueRejectsUnsupportedVersion(t *testing.T) {
 		t.Fatal("could not review corrected version")
 	}
 }
+
+func TestQueueReportsDowngrade(t *testing.T) {
+	m := batchModel("rg")
+	stepBatch(&m, keyRunes("4"))
+	stepBatch(&m, tea.KeyMsg{Type: tea.KeyEnter})
+	stepBatch(&m, planFor(m, nil))
+	stepBatch(&m, keyRunes("y"))
+	stepBatch(&m, updateDoneMsg{tool: "rg"})
+	stepBatch(&m, batchVerifiedMsg{m.batch.generation, installedMsg{toolName: "rg", installed: "0.9.0", present: true}})
+	if m.batch.count(batchFailed) != 1 || !strings.Contains(stripANSI(m.View()), "downgraded") {
+		t.Fatal(m.View())
+	}
+}

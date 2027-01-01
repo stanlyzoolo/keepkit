@@ -349,6 +349,8 @@ func (m *Model) acceptBatchVerification(msg batchVerifiedMsg) tea.Cmd {
 	switch issue := localVersionIssue(item.tool, msg.installed, msg.present); {
 	case issue != "":
 		item.detail = issue
+	case version.IsNewer(msg.installed, item.from):
+		item.detail = "downgraded " + item.from + " → " + msg.installed
 	case !version.IsNewer(item.from, msg.installed):
 		item.detail = "no upgrade · installed " + msg.installed
 	case version.IsNewer(msg.installed, item.target):
