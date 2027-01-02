@@ -2637,13 +2637,7 @@ func (m *Model) switchHelpMode(mode int) tea.Cmd {
 	if mode == helpModeReadme {
 		m.setHelpContent()
 		m.helpViewport.GotoTop()
-		// needsReadme is false while a request is in flight, including the one
-		// a [r] refresh in [2] just fired (see autoFetchCmdsForSelected).
-		if t, ok := m.selectedTool(); ok && m.needsReadme(t) {
-			m.markReadmeLoading(t.Name)
-			return m.entryCmd(t.Name, fetchReadmeCmd(t.GitHub, t.Name))
-		}
-		return nil
+		return m.queueSelectedReadme()
 	}
 	if m.helpCache[mt.Name][mode] == "" {
 		m.helpLoadingFor = mt.Name

@@ -162,3 +162,40 @@ func TestBackgroundResultsPreserveUnchangedPanels(t *testing.T) {
 		t.Fatal("new update must reorder the list and preserve the selected card")
 	}
 }
+
+func TestReadmeKeySharesNavigationSlots(t *testing.T) {
+	t.Cleanup(version.SetConfigDirForTesting(t.TempDir()))
+	m := startupCollection(4)
+	stepBatch(&m, tea.WindowSizeMsg{Width: 120, Height: 24})
+	cache := version.Cache{}
+	for _, tool := range m.tools {
+		cache[tool.GitHub] = version.CacheEntry{ReadmeCheckedAt: time.Now(), Readme: "Docs for " + tool.Name}
+	}
+	version.SaveCache(cache)
+	open := func(i int) tea.Cmd {
+		m.metaSelected = i
+		m.focus = focusHelp
+		m.helpMode = helpModeHelp
+		return stepBatch(&m, keyRunes("R"))
+	}
+	first, second := open(0), open(1)
+	if first == nil || second == nil {
+		t.Fatal("expected two initial reads")
+	}
+	for _, i := range []int{2, 3, 2} {
+		if open(i) != nil {
+			t.Fatal("R started a third read while both slots were occupied")
+		}
+	}
+	next := stepBatch(&m, first())
+	if next == nil {
+		t.Fatal("waiting read did not start")
+	}
+	last := stepBatch(&m, next())
+	if last == nil || !strings.Contains(m.readmeData[m.tools[2].Name].content, "Docs for kk-start-002") {
+		t.Fatal("revisiting a waiting tool did not prioritize its README")
+	}
+	if stepBatch(&m, last()) != nil || stepBatch(&m, second()) != nil || len(m.readmeData) != 4 {
+		t.Fatal("duplicate or missing reads")
+	}
+}
