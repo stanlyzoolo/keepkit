@@ -100,9 +100,14 @@ func (m Model) footerButtons() (left, right buttonSpan) {
 	if self != "" {
 		hints = append([]string{self}, hints...)
 	}
-	if inner < 43 || (self != "" && inner < 80) {
+	if inner < 43 {
 		left = newButton("4", "")
 		right = newButton("a", "")
+	} else if self != "" && inner < 80 {
+		// Keep the pending count and token warning when the self-update
+		// action shares the row. The full labels and quota can wait.
+		left = newButton("4", m.sty().SignalBold.Render(m.updateBadge()))
+		right = m.apiButton(0)
 	} else {
 		s := m.sty()
 		label := s.Emphasis.Render("updates")

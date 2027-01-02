@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/stanlyzoolo/keepkit/internal/loader"
 	"github.com/stanlyzoolo/keepkit/internal/ui"
 	"github.com/stanlyzoolo/keepkit/internal/version"
 )
@@ -191,6 +192,34 @@ func TestUpdatesButtonTracksPendingTools(t *testing.T) {
 			if !ok || lipgloss.Width(row) != 80 || !strings.Contains(row, "q quit") || !strings.Contains(row, "18/60") || m.buttonAt(x, m.height-2) != "4" {
 				t.Fatalf("unexpected Helpbar or click target: %q", row)
 			}
+		}
+	}
+}
+
+func TestCompactToolAndHelpbar(t *testing.T) {
+	defer armRejectedToken(t)()
+	for _, width := range []int{80, 120, 160} {
+		m := New([]loader.ToolMeta{{Name: "git"}}).WithAppVersion("v0.5.0")
+		stepBatch(&m, tea.WindowSizeMsg{Width: width, Height: 24})
+		stepBatch(&m, installedMsg{toolName: "git", installed: "2.54.0", present: true})
+		for _, latest := range []string{"2.54.0", "2.55.0"} {
+			stepBatch(&m, remoteMsg{toolName: "git", latest: latest, conclusive: true})
+			row := stripANSI(m.toolsViewport.View())
+			if !strings.Contains(row, "git") || !strings.Contains(row, "2.54.0") ||
+				(strings.Contains(row, "↑") != (latest == "2.55.0")) {
+				t.Errorf("width %d latest %s: %q", width, latest, strings.TrimSpace(row))
+			}
+		}
+		m.selfState = selfDismissed
+		m.rate = version.RateLimit{Known: true, Limit: 60, Remaining: 40}
+		bar := stripANSI(m.renderStatusBar())
+		for _, want := range []string{"1↑", "U update keepkit", "API✕", "t track"} {
+			if !strings.Contains(bar, want) {
+				t.Errorf("width %d missing %q in %s", width, want, bar)
+			}
+		}
+		if lipgloss.Width(bar) != width || lipgloss.Height(bar) != 3 {
+			t.Errorf("width %d: unexpected bar dimensions", width)
 		}
 	}
 }

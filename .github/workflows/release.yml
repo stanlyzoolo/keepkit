@@ -31,7 +31,18 @@ jobs:
         env:
           # Cuts the GitHub Release in this repo.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Pushes the updated formula to stanlyzoolo/homebrew-apps.
-          # Must be a PAT (classic: repo scope, or fine-grained: Contents RW
-          # on homebrew-apps) — the default GITHUB_TOKEN can't push to another repo.
-          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+
+      - name: Generate the Homebrew formula from released archives
+        run: |
+          python3 .github/formula.py "$GITHUB_REF_NAME" > dist/keepkit.rb
+          ruby -c dist/keepkit.rb
+
+      - name: Update the existing Homebrew formula
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          path=repos/stanlyzoolo/homebrew-apps/contents/Formula/keepkit.rb
+          sha=$(gh api "$path" --jq .sha)
+          gh api --method PUT "$path" -f sha="$sha" \
+            -f message="Update keepkit to $GITHUB_REF_NAME" \
+            -f content="$(base64 -w0 dist/keepkit.rb)" --silent

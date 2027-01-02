@@ -1025,15 +1025,37 @@ func (m Model) buildToolRows() (string, []int, []int) {
 		// whether the self-update *feature* is live, because this marker is
 		// identification, not an offer to act on anything.
 		verText, verStyle := m.versions[mt.Name].Installed, s.Dim
+		suffix := ""
 		switch {
 		case verText == "":
 		case m.hasUpdate(mt.Name):
-			verText += " ↑"
+			suffix = " ↑"
 			verStyle = s.Signal
 		case mt.Name == selfToolName:
-			verText += " •"
+			suffix = " •"
 			verStyle = s.Ok
 		}
+		// Keep at least three cells for short commands such as git. Spend
+		// the outer padding and suffix space before shortening a version.
+		left, right := panelGutter, panelGutter
+		nameText := flattenLine(mt.Name)
+		budget := w - toolRowIndent - right - 1 - min(3, lipgloss.Width(nameText))
+		if lipgloss.Width(verText+suffix) > budget {
+			right = 0
+			budget += panelGutter
+			suffix = strings.TrimSpace(suffix)
+			if lipgloss.Width(verText+suffix) > budget {
+				left = 0
+				budget += panelGutter
+			}
+			if space := budget - lipgloss.Width(suffix); lipgloss.Width(verText) > space {
+				verText = truncateToWidth(verText, max(0, space-1))
+				if space > 0 {
+					verText += "…"
+				}
+			}
+		}
+		verText += suffix
 		verW := lipgloss.Width(verText)
 
 		// Marker column (width 1): ⏺ on the selected row — accent while the
@@ -1060,8 +1082,9 @@ func (m Model) buildToolRows() (string, []int, []int) {
 		// Name column: whatever the marker, the indents and the version leave,
 		// with at least one blank cell between name and version so the two
 		// never touch.
-		nameBudget := max(w-toolRowIndent-panelGutter-verW-1, 1)
-		name := truncateToWidth(flattenLine(mt.Name), nameBudget)
+		indent := toolRowIndent - panelGutter + left
+		nameBudget := max(w-indent-right-verW-1, 1)
+		name := truncateToWidth(nameText, nameBudget)
 
 		// Rows that matched only by tag show the tag that earned them the spot,
 		// dimmed, right of the name — skipped when the remaining budget cannot
@@ -1089,10 +1112,9 @@ func (m Model) buildToolRows() (string, []int, []int) {
 		// Plain spaces, not styled ones: the row carries no background, so the
 		// gaps have nothing to render and an escape pair around a space is only
 		// bytes the terminal has to parse.
-		gutter := strings.Repeat(" ", panelGutter)
-		gap := max(w-toolRowIndent-panelGutter-lipgloss.Width(name)-lipgloss.Width(tagSuffix)-verW, 1)
-		sb.WriteString(gutter + mark + strings.Repeat(" ", toolRowIndent-panelGutter-1) +
-			rendered + strings.Repeat(" ", gap) + verStyle.Render(verText) + gutter + "\n")
+		gap := max(w-indent-right-lipgloss.Width(name)-lipgloss.Width(tagSuffix)-verW, 1)
+		sb.WriteString(strings.Repeat(" ", left) + mark + strings.Repeat(" ", toolRowIndent-panelGutter-1) +
+			rendered + strings.Repeat(" ", gap) + verStyle.Render(verText) + strings.Repeat(" ", right) + "\n")
 
 		toolLine[i] = line
 		lineTool = append(lineTool, i)

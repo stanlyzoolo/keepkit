@@ -424,6 +424,23 @@ func (m *Model) refreshSelectedCmd(t loader.Tool) tea.Cmd {
 	)
 }
 
+// Navigation and the R key share two slots. A revisit moves waiting work
+// forward, including when both slots are busy. An explicit refresh owns its
+// own loading marker and must not trigger a second request.
+func (m *Model) queueSelectedReadme() tea.Cmd {
+	t, ok := m.selectedTool()
+	if !ok {
+		return nil
+	}
+	q := &m.checks().readme
+	if !m.needsReadme(t) {
+		q.promote(t.Name)
+		return nil
+	}
+	m.markReadmeLoading(t.Name)
+	return q.schedule(t.Name, fetchReadmeCmd(t.GitHub, t.Name), true)
+}
+
 // autoFetchCmdsForSelected returns a batched Cmd that auto-fetches changelog
 // and --help for the currently selected tool if not yet cached.
 // Uses a pointer receiver so it can update loading state fields on m.
@@ -461,18 +478,7 @@ func (m *Model) autoFetchCmdsForSelected() tea.Cmd {
 			// --help subprocess the panel would never show.
 			m.setHelpContent()
 			m.helpViewport.GotoTop()
-			// needsReadme covers the [r] refresh window too: that path drops
-			// negative session entries and marks the forced fetch in flight.
-			// Returning to the tool meanwhile won't send a second request.
-			if t, ok := m.selectedTool(); ok {
-				q := &m.checks().readme
-				if m.needsReadme(t) {
-					m.markReadmeLoading(t.Name)
-					cmds = append(cmds, q.schedule(t.Name, fetchReadmeCmd(t.GitHub, t.Name), true))
-				} else {
-					q.promote(t.Name)
-				}
-			}
+			cmds = append(cmds, m.queueSelectedReadme())
 		case m.helpCache[mt.Name][m.helpMode] == "":
 			m.helpLoadingFor = mt.Name
 			m.setHelpContent()

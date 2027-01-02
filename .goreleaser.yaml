@@ -1,5 +1,5 @@
 # GoReleaser config — builds cross-platform binaries, cuts the GitHub Release,
-# and publishes/updates the Homebrew formula in stanlyzoolo/homebrew-apps.
+# and writes checksums for the Homebrew formula published by release.yml.
 # Run locally with `goreleaser release --snapshot --clean` to dry-run (no publish).
 version: 2
 
@@ -114,22 +114,3 @@ release:
 
     `brew install stanlyzoolo/apps/keepkit`, or
     `go install github.com/stanlyzoolo/keepkit@{{ .Tag }}`, or grab an archive above.
-
-brews:
-  - name: keepkit
-    repository:
-      owner: stanlyzoolo
-      name: homebrew-apps
-      # PAT with write access to the tap repo, set as a secret in THIS repo.
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
-    directory: Formula
-    homepage: "https://github.com/stanlyzoolo/keepkit"
-    description: "Lightweight TUI for tracking versions of your favorite tools"
-    license: MIT
-    commit_author:
-      name: goreleaser-bot
-      email: bot@goreleaser.com
-    install: |
-      bin.install "keepkit"
-    test: |
-      system "#{bin}/keepkit", "--version"

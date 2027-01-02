@@ -15,7 +15,7 @@ It keeps your kit in one list: installed and latest versions side by side, repos
 cards, notes and tags — and updates an outdated tool right from the interface.
 Pure TUI, no subcommands; the only flags are `--version` and `--help`.
 
-![keepkit — the tool list grouped by tag, a card refreshed past its 24h cache while the GitHub API gauge counts the requests, and panel [3] cycling through the README, the man page and the tool's own --help](demo/hero.gif)
+![KeepKit groups tools by tag, previews color themes, zooms the README and opens the update queue](demo/hero.gif)
 
 ## Contents
 
@@ -33,6 +33,11 @@ Pure TUI, no subcommands; the only flags are `--version` and `--help`.
 
 ## Key features
 
+- **Discover installed tools** — import from Homebrew, Cargo, Go and npm on
+  first launch or press `d` to add more later.
+- **Review a batch** — press `4` to inspect update commands, verify results
+  and resume unfinished selections after restarting.
+- **Choose a theme** — press `T` to preview and save one of 11 palettes.
 - **Track your tools** — add by GitHub URL or short name, cycle statuses
   (`active` / `trying` / `inactive`), keep a note and one tag per tool; `m` renames a
   tool when the binary name differs from the repo name (e.g. `claude-code` → `claude`),
@@ -229,6 +234,10 @@ Press `4` from any panel to update several tools. The list includes tools marked
 `↑` and follows the order in Tools. KeepKit itself stays separate. Tools with a
 custom `update_cmd` start unchecked.
 
+![Selecting three tools, reviewing Homebrew commands and verifying the new versions](demo/update.gif)
+
+*Both demos use [sample data and a simulated package manager](demo/session.py).*
+
 The bottom of the dialog shows the available shortcuts for each step. Press
 `?` for details and `?` or `esc` to return to the same selection and scroll position.
 
@@ -267,8 +276,6 @@ a hint. Update and refresh diagnostics stay visible for up to four seconds.
 Panel 3 keeps the command result and the version found on disk.
 A warning means the version stayed the same or KeepKit could not verify the
 change. A downgrade or missing installation is marked with `✕`.
-
-![in-TUI update — the card puts the installed version against the latest release, enter detects the package manager and asks to confirm its command, and the manager's output streams into panel [3] until it reports the outcome and the version keepkit verified afterwards](demo/update.gif)
 
 When the installed version lags behind the latest release (the `↑` marker), press
 `enter` on the tool card. keepkit detects the package manager the binary was
